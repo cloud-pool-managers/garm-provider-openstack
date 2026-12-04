@@ -92,7 +92,7 @@ To this end, this provider supports the following extra specs schema:
         },
         "disable_updates": {
             "type": "boolean",
-            "description": "Disable automatic updates on the VM."
+            "description": "Disable automatic updates on the VM. On Linux this also masks and stops apt-daily.timer, apt-daily-upgrade.timer and unattended-upgrades in a cloud-init bootcmd, so the dpkg lock is free when the first job starts."
         },
         "create_timeout_seconds": {
             "type": "integer",

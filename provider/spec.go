@@ -302,6 +302,12 @@ func (m *machineSpec) ComposeUserData() ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate userdata: %w", err)
 		}
+		if m.DisableUpdates && m.BootstrapParams.OSType == params.Linux {
+			udata, err = quiesceApt(udata)
+			if err != nil {
+				return nil, fmt.Errorf("failed to disable background apt jobs: %w", err)
+			}
+		}
 		return []byte(udata), nil
 	}
 	return nil, fmt.Errorf("unsupported OS type for cloud config: %s", bootstrapParams.OSType)
