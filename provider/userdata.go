@@ -33,8 +33,7 @@ i=0
 while { pgrep -x unattended-upgr || pgrep -x apt.systemd.dai; } >/dev/null 2>&1 && [ "$i" -lt 120 ]; do
   sleep 1
   i=$((i + 1))
-done
-exit 0`
+done`
 
 // quiesceApt is a variable so tests can reach the error path of
 // ComposeUserData, which a well-formed cloud-config never takes.

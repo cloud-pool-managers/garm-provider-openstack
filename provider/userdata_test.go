@@ -2,7 +2,9 @@ package provider
 
 import (
 	"errors"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -66,6 +68,20 @@ func TestComposeUserDataBadExtraSpecs(t *testing.T) {
 func TestQuiesceAptBootCmdIsValidShell(t *testing.T) {
 	out, err := exec.Command("sh", "-n", "-c", quiesceAptBootCmd).CombinedOutput()
 	assert.NoError(t, err, string(out))
+}
+
+// cloud-init writes the whole bootcmd list into one script and runs it once
+// with sh, so the quiesce block must not end that script (no exit) and must
+// let the commands after it run.
+func TestQuiesceAptBootCmdLetsNextCommandRun(t *testing.T) {
+	assert.NotContains(t, quiesceAptBootCmd, "exit")
+	marker := filepath.Join(t.TempDir(), "reached")
+	script := "systemctl() { :; }\npkill() { :; }\npgrep() { return 1; }\n" +
+		quiesceAptBootCmd + "\ntouch " + marker + "\n"
+	out, err := exec.Command("sh", "-c", script).CombinedOutput()
+	assert.NoError(t, err, string(out))
+	_, statErr := os.Stat(marker)
+	assert.NoError(t, statErr, "the command after the quiesce block did not run")
 }
 
 func TestQuiesceAptBootCmdUnits(t *testing.T) {
