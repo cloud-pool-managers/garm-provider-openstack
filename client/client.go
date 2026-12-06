@@ -246,7 +246,7 @@ func (o *OpenstackClient) ListServersWithTags(ctx context.Context, tags []string
 // in an ID, there is no chance that this function will return an array larger than one element.
 // When passing in a name, the function may return an array larger than 1 element.
 func (o *OpenstackClient) ListServersWithNameOrID(ctx context.Context, nameOrId string) ([]ServerWithExt, error) {
-	if isUUID(nameOrId) {
+	if IsUUID(nameOrId) {
 		var srv ServerWithExt
 		if err := servers.Get(ctx, o.compute, nameOrId).ExtractInto(&srv); err != nil {
 			return nil, fmt.Errorf("failed to get server: %w", err)
@@ -403,7 +403,7 @@ func (o *OpenstackClient) GetImage(ctx context.Context, nameOrID, imageVisibilit
 	var result *images.Image
 	var err error
 
-	if isUUID(nameOrID) {
+	if IsUUID(nameOrID) {
 		result, err = images.Get(ctx, o.image, nameOrID).Extract()
 		if err != nil {
 			return nil, fmt.Errorf("failed to find image: %w", err)
@@ -451,7 +451,7 @@ func (o *OpenstackClient) GetNetwork(ctx context.Context, nameOrID string) (*net
 	var net *networks.Network
 	var err error
 
-	if isUUID(nameOrID) {
+	if IsUUID(nameOrID) {
 		net, err = networks.Get(ctx, o.network, nameOrID).Extract()
 		if err != nil {
 			return nil, fmt.Errorf("failed to get network: %w", err)
@@ -518,7 +518,12 @@ func (o *OpenstackClient) StartServer(ctx context.Context, nameOrID string) erro
 	return nil
 }
 
-func isUUID(data string) bool {
+// IsUUID reports whether data is a canonical 8-4-4-4-12 UUID. uuid.Parse also
+// accepts braced, urn: and dashless forms, which OpenStack IDs never use.
+func IsUUID(data string) bool {
+	if len(data) != 36 {
+		return false
+	}
 	if _, err := uuid.Parse(data); err == nil {
 		return true
 	}

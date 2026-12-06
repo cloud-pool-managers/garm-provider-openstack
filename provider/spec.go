@@ -17,7 +17,6 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"time"
 
 	"github.com/cloudbase/garm-provider-common/cloudconfig"
@@ -30,13 +29,11 @@ import (
 	"github.com/invopop/jsonschema"
 	"github.com/xeipuuv/gojsonschema"
 
+	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/config"
 )
 
 var defaultBootDiskSize int64 = 50
-
-// uuidRegexp matches the canonical 8-4-4-4-12 hexadecimal UUID form.
-var uuidRegexp = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type ToolFetchFunc func(osType params.OSType, osArch params.OSArch, tools []params.RunnerApplicationDownload) (params.RunnerApplicationDownload, error)
 
@@ -139,8 +136,10 @@ func NewMachineSpec(data params.BootstrapInstance, cfg *config.Config, controlle
 	}
 
 	bootDiskSize := defaultBootDiskSize
+	bootDiskSizeSet := false
 	if cfg.BootDiskSize != nil {
 		bootDiskSize = *cfg.BootDiskSize
+		bootDiskSizeSet = true
 	}
 
 	if cfg.DisableUpdatesOnBoot {
@@ -159,6 +158,7 @@ func NewMachineSpec(data params.BootstrapInstance, cfg *config.Config, controlle
 		NetworkID:          cfg.DefaultNetworkID,
 		BootFromVolume:     cfg.BootFromVolume,
 		BootDiskSize:       bootDiskSize,
+		bootDiskSizeSet:    bootDiskSizeSet,
 		UseConfigDrive:     cfg.UseConfigDrive,
 		Flavor:             data.Flavor,
 		Image:              data.Image,
@@ -185,11 +185,14 @@ type machineSpec struct {
 	NetworkID          string
 	BootFromVolume     bool
 	BootDiskSize       int64
-	UseConfigDrive     bool
-	Flavor             string
-	Image              string
-	DisableUpdates     bool
-	CreateTimeout      time.Duration
+	// bootDiskSizeSet records that BootDiskSize came from the config or the
+	// extra specs rather than from the built-in default.
+	bootDiskSizeSet bool
+	UseConfigDrive  bool
+	Flavor          string
+	Image           string
+	DisableUpdates  bool
+	CreateTimeout   time.Duration
 	// BootSourceSnapshotID, when set, makes the root volume a clone of this
 	// Cinder snapshot instead of a conversion of the pool image.
 	BootSourceSnapshotID string
@@ -215,7 +218,7 @@ func (m *machineSpec) Validate() error {
 		if !m.BootFromVolume {
 			return fmt.Errorf("boot_source_snapshot_id requires boot_from_volume to be true")
 		}
-		if !uuidRegexp.MatchString(m.BootSourceSnapshotID) {
+		if !client.IsUUID(m.BootSourceSnapshotID) {
 			return fmt.Errorf("boot_source_snapshot_id is not a valid UUID")
 		}
 	}
@@ -267,6 +270,7 @@ func (m *machineSpec) MergeExtraSpecs(spec extraSpecs) {
 
 	if spec.BootDiskSize != nil {
 		m.BootDiskSize = *spec.BootDiskSize
+		m.bootDiskSizeSet = true
 	}
 
 	if spec.BootFromVolume != nil {
@@ -372,6 +376,11 @@ func (m *machineSpec) GetBootFromVolumeOpts(srvOpts servers.CreateOpts) (servers
 		rootDisk.SourceType = servers.SourceSnapshot
 		rootDisk.UUID = m.BootSourceSnapshotID
 		srvOpts.ImageRef = ""
+		if !m.bootDiskSizeSet {
+			// volume_size is omitted when zero; Nova then uses the
+			// snapshot's size instead of the 50 GB built-in default.
+			rootDisk.VolumeSize = 0
+		}
 	}
 	if m.StorageBackend != "" {
 		rootDisk.VolumeType = m.StorageBackend

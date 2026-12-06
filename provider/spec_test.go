@@ -561,6 +561,7 @@ func TestNewMachineSpec(t *testing.T) {
 		NetworkID:          "542b68dd-4b3d-459d-8531-34d5e779d4d6",
 		BootFromVolume:     true,
 		BootDiskSize:       int64(150),
+		bootDiskSizeSet:    true,
 		UseConfigDrive:     false,
 		Flavor:             "m1.small",
 		Image:              "ubuntu-20.04",

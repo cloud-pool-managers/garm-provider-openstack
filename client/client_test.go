@@ -16,7 +16,9 @@ package client
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"sync/atomic"
 	"testing"
@@ -244,6 +246,81 @@ func TestCreateServerFromVolume(t *testing.T) {
 	server, err := osClient.CreateServerFromVolume(context.Background(), createOpts, "test-server")
 	assert.NoError(t, err)
 	assert.Equal(t, expectedServer, server)
+}
+
+// TestCreateServerFromSnapshotRequestBody checks the serialized request: a
+// snapshot-sourced root device passes through unchanged, imageRef is sent as an
+// empty string and volume_size is omitted when zero.
+func TestCreateServerFromSnapshotRequestBody(t *testing.T) {
+	fakeServer := testhelper.SetupHTTP()
+	defer fakeServer.Teardown()
+
+	const snapshotID = "3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88"
+	var body []byte
+	const srv = `{"server":{"id":"d9072956-1560-487c-97f2-18bdf65ec749","name":"test-server","status":"ACTIVE","tags":["garm-controller-id=my-controller-id"]}}`
+	fakeServer.Mux.HandleFunc("/servers", func(w http.ResponseWriter, r *http.Request) {
+		testhelper.TestMethod(t, r, "POST")
+		body, _ = io.ReadAll(r.Body)
+		w.Header().Add("Content-Type", "application/json")
+		w.WriteHeader(http.StatusAccepted)
+		fmt.Fprint(w, srv)
+	})
+	fakeServer.Mux.HandleFunc("/servers/d9072956-1560-487c-97f2-18bdf65ec749", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Content-Type", "application/json")
+		fmt.Fprint(w, srv)
+	})
+
+	osClient := &OpenstackClient{
+		compute:      client.ServiceClient(fakeServer),
+		controllerID: "my-controller-id",
+	}
+	createOpts := servers.CreateOpts{
+		Name:      "test-server",
+		FlavorRef: "flavor-uuid",
+		BlockDevice: []servers.BlockDevice{
+			{
+				BootIndex:           0,
+				DeleteOnTermination: true,
+				DestinationType:     servers.DestinationVolume,
+				SourceType:          servers.SourceSnapshot,
+				UUID:                snapshotID,
+				VolumeType:          "ceph",
+			},
+		},
+	}
+	_, err := osClient.CreateServerFromVolume(context.Background(), createOpts, "test-server")
+	assert.NoError(t, err)
+
+	var req struct {
+		Server struct {
+			ImageRef *string          `json:"imageRef"`
+			BDM      []map[string]any `json:"block_device_mapping_v2"`
+		} `json:"server"`
+	}
+	if !assert.NoError(t, json.Unmarshal(body, &req), string(body)) {
+		return
+	}
+	if assert.NotNil(t, req.Server.ImageRef, "imageRef must be present: %s", body) {
+		assert.Equal(t, "", *req.Server.ImageRef)
+	}
+	if assert.Len(t, req.Server.BDM, 1) {
+		assert.Equal(t, "snapshot", req.Server.BDM[0]["source_type"])
+		assert.Equal(t, snapshotID, req.Server.BDM[0]["uuid"])
+		assert.Equal(t, "volume", req.Server.BDM[0]["destination_type"])
+		assert.NotContains(t, req.Server.BDM[0], "volume_size")
+	}
+}
+
+func TestIsUUID(t *testing.T) {
+	assert.True(t, IsUUID("3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88"))
+	for _, s := range []string{
+		"", "name", "3f1c9a527b8e4c0d9a410e2d5b6c7f88",
+		"{3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88}",
+		"urn:uuid:3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88",
+		" 3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88",
+	} {
+		assert.False(t, IsUUID(s), s)
+	}
 }
 
 func TestCreateServerFromVolumeFailed(t *testing.T) {
@@ -645,7 +722,9 @@ func TestGetImageWithID(t *testing.T) {
 	}
 
 	image, err := osClient.GetImage(context.Background(), "aee1d242-730f-431f-88c1-87630c0f07ba", "")
-	assert.NoError(t, err)
+	if !assert.NoError(t, err) {
+		return
+	}
 	assert.Equal(t, expectedImage, *image)
 }
 
