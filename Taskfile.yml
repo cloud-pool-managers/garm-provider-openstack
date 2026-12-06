@@ -1,0 +1,177 @@
+# Operator recipes for building, deploying and running garm-provider-openstack.
+#
+# Every task only invokes programs (go, git, scp, ssh, garm-cli, osvm); there
+# is no shell logic here on purpose. `task --list` is the documentation.
+#
+# Site-specific values never live in this repository. They are read from
+# ~/.config/garm-ci/garm.env (see docs below), for example:
+#
+#   GARM_SSH=debian@garm.example.org          # login on the GARM host
+#   GARM_KNOWN_HOSTS=/home/me/.config/garm-ci/known_hosts
+#   OS_CLOUD_NAME=myproject@mycloud           # clouds.yaml entry used by osvm
+#   BUILD_DIR=/home/me/src/garm-builds        # durable directory for tag clones and binaries
+#
+# Requires: https://taskfile.dev (v3), go, ssh/scp, and for the cloud tasks
+# osvm (github.com/go-fleettools/fleettools/cmd/osvm).
+version: "3"
+
+dotenv:
+  - "{{.HOME}}/.config/garm-ci/garm.env"
+
+vars:
+  PROVIDER_DIR: /opt/garm/providers.d/openstack
+  PROVIDER_BIN: garm-provider-openstack
+  REPO_URL: https://github.com/cloud-pool-managers/garm-provider-openstack
+  SSH_OPTS: -o UserKnownHostsFile={{.GARM_KNOWN_HOSTS}} -o StrictHostKeyChecking=yes
+
+tasks:
+  default:
+    desc: List the tasks
+    cmds:
+      - task --list
+
+  # ---------------------------------------------------------------- develop
+  test:
+    desc: Run the unit tests (vendored, with the testing build tag, race detector)
+    cmds:
+      - go test -race -mod=vendor -tags testing -count=1 ./...
+
+  fmt:check:
+    desc: List Go files that gofmt would change (must print nothing)
+    cmds:
+      - gofmt -l -s client provider config main.go
+
+  # ---------------------------------------------------------------- release build
+  release:clone:
+    desc: "Clone a release tag cleanly into BUILD_DIR (VERSION=vX.Y.Z)"
+    requires:
+      vars: [VERSION, BUILD_DIR]
+    status:
+      - test -d {{.BUILD_DIR}}/src/garm-provider-openstack-{{.VERSION}}
+    cmds:
+      - git clone --quiet --depth 1 --branch {{.VERSION}} {{.REPO_URL}} {{.BUILD_DIR}}/src/garm-provider-openstack-{{.VERSION}}
+
+  release:build:
+    desc: "Build a release tag for the GARM host, linux/amd64, static (VERSION=vX.Y.Z)"
+    requires:
+      vars: [VERSION, BUILD_DIR]
+    deps: [release:clone]
+    dir: "{{.BUILD_DIR}}/src/garm-provider-openstack-{{.VERSION}}"
+    env:
+      CGO_ENABLED: "0"
+      GOOS: linux
+      GOARCH: amd64
+    cmds:
+      - go build -mod=vendor -trimpath -o {{.BUILD_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}} .
+      # vcs.revision must be the tag's commit and vcs.modified=false
+      - go version -m {{.BUILD_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}}
+
+  # ---------------------------------------------------------------- deploy
+  provider:installed:
+    desc: List the provider binaries on the GARM host (the active name is a hard link; same inode = active version)
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} ls -li {{.PROVIDER_DIR}}
+
+  provider:deploy:
+    desc: "Install a built release on the GARM host and make it active; older versions stay for rollback (VERSION=vX.Y.Z)"
+    requires:
+      vars: [VERSION, BUILD_DIR, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - scp {{.SSH_OPTS}} {{.BUILD_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}} {{.GARM_SSH}}:{{.PROVIDER_BIN}}-{{.VERSION}}
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} sudo install -o root -g root -m 0755 {{.PROVIDER_BIN}}-{{.VERSION}} {{.PROVIDER_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}}
+      - task: provider:activate
+        vars: { VERSION: "{{.VERSION}}" }
+
+  provider:activate:
+    desc: "Point the active provider at an installed version; also the rollback (VERSION=vX.Y.Z). GARM runs the provider per call: no restart"
+    requires:
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} sudo ln -f {{.PROVIDER_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}} {{.PROVIDER_DIR}}/{{.PROVIDER_BIN}}
+      - task: provider:installed
+
+  # ---------------------------------------------------------------- GARM operations
+  garm:logs:
+    desc: "GARM journal on the host (SINCE='30 min ago' by default)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    vars:
+      SINCE: '{{.SINCE | default "30 min ago"}}'
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} sudo journalctl -u garm --no-pager --since "'{{.SINCE}}'"
+
+  garm:pools:
+    desc: List the pools
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool list
+
+  garm:pool:show:
+    desc: "Show one pool, with its extra specs (POOL=<id>)"
+    requires:
+      vars: [POOL, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool show {{.POOL}}
+
+  garm:pool:min-idle:
+    desc: "Set a pool's idle runner count; 0 stops new runners (POOL=<id> N=<count>)"
+    requires:
+      vars: [POOL, N, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool update {{.POOL}} --min-idle-runners {{.N}}
+
+  garm:pool:extra-specs:
+    desc: "Replace a pool's extra specs with the JSON in a local file (POOL=<id> SPECS=<file>), e.g. boot_source_snapshot_id"
+    requires:
+      vars: [POOL, SPECS, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - scp {{.SSH_OPTS}} {{.SPECS}} {{.GARM_SSH}}:pool-{{.POOL}}-extra-specs.json
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool update {{.POOL}} --extra-specs-file pool-{{.POOL}}-extra-specs.json
+      - task: garm:pool:show
+        vars: { POOL: "{{.POOL}}" }
+
+  garm:runners:
+    desc: List the runners of every pool
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli runner list
+
+  garm:runner:show:
+    desc: "Show one runner: status, provider id (NAME=<runner name>)"
+    requires:
+      vars: [NAME, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli runner show {{.NAME}}
+
+  garm:runner:rm:
+    desc: "Remove one runner; GARM deletes its server (NAME=<runner name>)"
+    requires:
+      vars: [NAME, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli runner rm {{.NAME}}
+
+  # ---------------------------------------------------------------- OpenStack project
+  cloud:quota:
+    desc: Compute and volume quota of the project, with usage
+    requires:
+      vars: [OS_CLOUD_NAME]
+    cmds:
+      - osvm quota --cloud {{.OS_CLOUD_NAME}}
+
+  cloud:inventory:
+    desc: Servers, networks, flavors, images of the project
+    requires:
+      vars: [OS_CLOUD_NAME]
+    cmds:
+      - osvm inventory --cloud {{.OS_CLOUD_NAME}}
+
+  cloud:volume:delete:
+    desc: "Delete one unattached unnamed volume, e.g. left by a failed boot (ID=<volume id>; dry run unless CONFIRM=--confirm)"
+    requires:
+      vars: [ID, OS_CLOUD_NAME]
+    cmds:
+      - osvm volume-delete --cloud {{.OS_CLOUD_NAME}} --unnamed --id {{.ID}} {{.CONFIRM}}

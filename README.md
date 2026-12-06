@@ -30,6 +30,39 @@ go build .
 
 Copy the binary on the same system where ```garm``` is running, and [point to it in the config](https://github.com/cloudbase/garm/blob/main/doc/providers.md#the-external-provider).
 
+## Operating with Taskfile
+
+[`Taskfile.yml`](Taskfile.yml) records the commands used to build, deploy and
+operate the provider, so they are documented and repeatable. It needs
+[Task](https://taskfile.dev) v3; the cloud tasks also need
+[`osvm`](https://github.com/go-fleettools/fleettools).
+
+Site values (GARM host login, known_hosts file, clouds.yaml entry, build
+directory) are never committed. Put them in `~/.config/garm-ci/garm.env`:
+
+```bash
+GARM_SSH=debian@garm.example.org
+GARM_KNOWN_HOSTS=/home/me/.config/garm-ci/known_hosts
+OS_CLOUD_NAME=myproject@mycloud
+BUILD_DIR=/home/me/src/garm-builds
+```
+
+List the tasks with `task --list`. A release is built from a clean clone of its
+tag, deployed next to the previous versions, then made active through a hard
+link. GARM runs the provider per call, so no restart is needed:
+
+```bash
+task release:build VERSION=v0.101.0     # linux/amd64, static; prints go version -m
+task provider:deploy VERSION=v0.101.0   # install and activate
+task provider:installed                 # same inode as the active name = active version
+task provider:activate VERSION=v0.100.2 # rollback
+```
+
+Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=… N=…`,
+`garm:pool:extra-specs POOL=… SPECS=file.json`, `garm:runners`, `garm:runner:show NAME=…`,
+`garm:runner:rm NAME=…`, `garm:logs SINCE='1 hour ago'`, `cloud:quota`,
+`cloud:inventory`, `cloud:volume:delete ID=…` (dry run unless `CONFIRM=--confirm`).
+
 ## Configure
 
 The config file for this external provider is a simple toml used to configure the credentials needed to connect to your OpenStack cloud and some additional information about your environment.
