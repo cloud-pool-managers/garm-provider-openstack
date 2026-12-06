@@ -16,15 +16,18 @@ package provider
 
 import (
 	"encoding/json"
+	"regexp"
 	"testing"
 
 	"github.com/cloudbase/garm-provider-common/params"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/stretchr/testify/assert"
 
-	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/config"
 )
+
+// canonicalUUID is an oracle independent of client.IsUUID for the fuzz test.
+var canonicalUUID = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 const testSnapshotID = "3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88"
 
@@ -163,6 +166,7 @@ func TestBootFromVolumeWithoutSnapshotKeepsImageSource(t *testing.T) {
 func FuzzExtraSpecsFromBootstrapData(f *testing.F) {
 	f.Add([]byte(`{}`))
 	f.Add([]byte(`{"boot_from_volume": true, "boot_source_snapshot_id": "` + testSnapshotID + `"}`))
+	f.Add([]byte(`{"boot_from_volume":true,"boot_source_snapshot_id":"x"}`))
 	f.Add([]byte(`{"boot_source_snapshot_id": 5}`))
 	f.Add([]byte(`{"boot_source_snapshot_id": "x", "unknown": 1}`))
 	f.Add([]byte(`[`))
@@ -172,11 +176,12 @@ func FuzzExtraSpecsFromBootstrapData(f *testing.F) {
 			return
 		}
 		m := &machineSpec{
-			NetworkID: "network",
-			Flavor:    "m1.small",
-			Image:     "win-2022",
-			Tags:      []string{"tag"},
-			Tools:     params.RunnerApplicationDownload{DownloadURL: Ptr("http://test.com")},
+			BootDiskSize: 50,
+			NetworkID:    "network",
+			Flavor:       "m1.small",
+			Image:        "win-2022",
+			Tags:         []string{"tag"},
+			Tools:        params.RunnerApplicationDownload{DownloadURL: Ptr("http://test.com")},
 			BootstrapParams: params.BootstrapInstance{
 				Name: "test-instance",
 			},
@@ -185,7 +190,7 @@ func FuzzExtraSpecsFromBootstrapData(f *testing.F) {
 		if m.Validate() != nil || m.BootSourceSnapshotID == "" {
 			return
 		}
-		assert.True(t, client.IsUUID(m.BootSourceSnapshotID), m.BootSourceSnapshotID)
+		assert.True(t, canonicalUUID.MatchString(m.BootSourceSnapshotID), m.BootSourceSnapshotID)
 		assert.True(t, m.BootFromVolume)
 	})
 }
