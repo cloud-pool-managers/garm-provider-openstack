@@ -22,6 +22,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/stretchr/testify/assert"
 
+	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/config"
 )
 
@@ -97,7 +98,24 @@ func TestBootSourceSnapshotWithoutBackendHasNoVolumeType(t *testing.T) {
 	assert.NoError(t, err)
 	if assert.Len(t, got.BlockDevice, 1) {
 		assert.Empty(t, got.BlockDevice[0].VolumeType)
-		assert.Equal(t, int(defaultBootDiskSize), got.BlockDevice[0].VolumeSize)
+		assert.Equal(t, 0, got.BlockDevice[0].VolumeSize, "Nova uses the snapshot's size")
+	}
+}
+
+func TestBootSourceSnapshotExplicitSizeFromConfig(t *testing.T) {
+	data := snapshotTestData(`{"boot_from_volume": true, "boot_source_snapshot_id": "` + testSnapshotID + `"}`)
+	old := DefaultToolFetch
+	DefaultToolFetch = func(params.OSType, params.OSArch, []params.RunnerApplicationDownload) (params.RunnerApplicationDownload, error) {
+		return data.Tools[0], nil
+	}
+	defer func() { DefaultToolFetch = old }()
+	size := int64(120)
+	spec, err := NewMachineSpec(data, &config.Config{DefaultNetworkID: "network", BootDiskSize: &size}, "controllerID")
+	assert.NoError(t, err)
+	got, err := spec.GetBootFromVolumeOpts(servers.CreateOpts{})
+	assert.NoError(t, err)
+	if assert.Len(t, got.BlockDevice, 1) {
+		assert.Equal(t, 120, got.BlockDevice[0].VolumeSize)
 	}
 }
 
@@ -153,10 +171,21 @@ func FuzzExtraSpecsFromBootstrapData(f *testing.F) {
 		if err != nil {
 			return
 		}
-		m := &machineSpec{}
-		m.MergeExtraSpecs(spec)
-		if m.BootSourceSnapshotID != "" && uuidRegexp.MatchString(m.BootSourceSnapshotID) {
-			assert.Len(t, m.BootSourceSnapshotID, 36)
+		m := &machineSpec{
+			NetworkID: "network",
+			Flavor:    "m1.small",
+			Image:     "win-2022",
+			Tags:      []string{"tag"},
+			Tools:     params.RunnerApplicationDownload{DownloadURL: Ptr("http://test.com")},
+			BootstrapParams: params.BootstrapInstance{
+				Name: "test-instance",
+			},
 		}
+		m.MergeExtraSpecs(spec)
+		if m.Validate() != nil || m.BootSourceSnapshotID == "" {
+			return
+		}
+		assert.True(t, client.IsUUID(m.BootSourceSnapshotID), m.BootSourceSnapshotID)
+		assert.True(t, m.BootFromVolume)
 	})
 }
