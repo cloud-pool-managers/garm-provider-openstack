@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"boot_source_snapshot_id\":\"3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88\\\", \\\"x\\\": \\\"y\"}")

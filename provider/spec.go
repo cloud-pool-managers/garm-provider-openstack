@@ -17,6 +17,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"time"
 
 	"github.com/cloudbase/garm-provider-common/cloudconfig"
@@ -33,6 +34,9 @@ import (
 )
 
 var defaultBootDiskSize int64 = 50
+
+// uuidRegexp matches the canonical 8-4-4-4-12 hexadecimal UUID form.
+var uuidRegexp = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 type ToolFetchFunc func(osType params.OSType, osArch params.OSArch, tools []params.RunnerApplicationDownload) (params.RunnerApplicationDownload, error)
 
@@ -56,6 +60,7 @@ type extraSpecs struct {
 	DisableUpdates     *bool    `json:"disable_updates,omitempty" jsonschema:"description=Disable automatic updates on the VM."`
 	ExtraPackages      []string `json:"extra_packages,omitempty" jsonschema:"description=Extra packages to install on the VM."`
 	CreateTimeout      *int64   `json:"create_timeout_seconds,omitempty" jsonschema:"description=Seconds to wait for the server to reach ACTIVE. Default is 120. Raise it for boot from volume with large disks.,minimum=1"`
+	BootSourceSnapshot string   `json:"boot_source_snapshot_id,omitempty" jsonschema:"description=The ID (UUID) of a Cinder volume snapshot to boot from. Each runner's root volume is created from this snapshot instead of from the pool image. Requires boot_from_volume to be true."`
 	// The Cloudconfig struct from common package
 	cloudconfig.CloudConfigSpec
 }
@@ -185,11 +190,14 @@ type machineSpec struct {
 	Image              string
 	DisableUpdates     bool
 	CreateTimeout      time.Duration
-	ExtraPackages      []string
-	Tools              params.RunnerApplicationDownload
-	Tags               []string
-	Properties         map[string]string
-	BootstrapParams    params.BootstrapInstance
+	// BootSourceSnapshotID, when set, makes the root volume a clone of this
+	// Cinder snapshot instead of a conversion of the pool image.
+	BootSourceSnapshotID string
+	ExtraPackages        []string
+	Tools                params.RunnerApplicationDownload
+	Tags                 []string
+	Properties           map[string]string
+	BootstrapParams      params.BootstrapInstance
 }
 
 func (m *machineSpec) Validate() error {
@@ -200,6 +208,15 @@ func (m *machineSpec) Validate() error {
 	if m.BootFromVolume {
 		if m.BootDiskSize == 0 {
 			return fmt.Errorf("boot from volume is enabled, and boot disk size is 0")
+		}
+	}
+
+	if m.BootSourceSnapshotID != "" {
+		if !m.BootFromVolume {
+			return fmt.Errorf("boot_source_snapshot_id requires boot_from_volume to be true")
+		}
+		if !uuidRegexp.MatchString(m.BootSourceSnapshotID) {
+			return fmt.Errorf("boot_source_snapshot_id is not a valid UUID")
 		}
 	}
 
@@ -280,6 +297,10 @@ func (m *machineSpec) MergeExtraSpecs(spec extraSpecs) {
 		m.DisableUpdates = *spec.DisableUpdates
 	}
 
+	if spec.BootSourceSnapshot != "" {
+		m.BootSourceSnapshotID = spec.BootSourceSnapshot
+	}
+
 	if spec.CreateTimeout != nil {
 		m.CreateTimeout = time.Duration(*spec.CreateTimeout) * time.Second
 	}
@@ -337,11 +358,20 @@ func (m *machineSpec) GetServerCreateOpts(flavor flavors.Flavor, net networks.Ne
 
 func (m *machineSpec) GetBootFromVolumeOpts(srvOpts servers.CreateOpts) (servers.CreateOpts, error) {
 	rootDisk := servers.BlockDevice{
+		BootIndex:           0,
 		DeleteOnTermination: true,
 		DestinationType:     servers.DestinationVolume,
 		SourceType:          servers.SourceImage,
 		UUID:                srvOpts.ImageRef,
 		VolumeSize:          int(m.BootDiskSize),
+	}
+	if m.BootSourceSnapshotID != "" {
+		// The root volume is cloned from a Cinder snapshot. Nova's api-ref
+		// says imageRef "is not required in case of boot from volume", so
+		// it is cleared: the snapshot carries the image metadata.
+		rootDisk.SourceType = servers.SourceSnapshot
+		rootDisk.UUID = m.BootSourceSnapshotID
+		srvOpts.ImageRef = ""
 	}
 	if m.StorageBackend != "" {
 		rootDisk.VolumeType = m.StorageBackend
