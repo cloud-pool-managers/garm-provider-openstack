@@ -3,8 +3,14 @@
 # Every task only invokes programs (go, git, scp, ssh, garm-cli, osvm); there
 # is no shell logic here on purpose. `task --list` is the documentation.
 #
+# Quoting: a value is parsed by Task's own shell, and a value sent over ssh is
+# parsed again by the login shell on the GARM host. So every variable is
+# written {{shellQuote .X}} in a local argument and
+# {{shellQuote (shellQuote .X)}} in a remote one: it stays one inert word in
+# both shells, whatever it contains.
+#
 # Site-specific values never live in this repository. They are read from
-# ~/.config/garm-ci/garm.env (see docs below), for example:
+# ~/.config/garm-ci/garm.env (see README, "Operating with Taskfile"), for example:
 #
 #   GARM_SSH=debian@garm.example.org          # login on the GARM host
 #   GARM_KNOWN_HOSTS=/home/me/.config/garm-ci/known_hosts
@@ -22,7 +28,12 @@ vars:
   PROVIDER_DIR: /opt/garm/providers.d/openstack
   PROVIDER_BIN: garm-provider-openstack
   REPO_URL: https://github.com/cloud-pool-managers/garm-provider-openstack
-  SSH_OPTS: -o UserKnownHostsFile={{.GARM_KNOWN_HOSTS}} -o StrictHostKeyChecking=yes
+  # Only the pinned file is trusted: the system-wide known_hosts is ignored.
+  SSH_OPTS: -o UserKnownHostsFile={{shellQuote (.GARM_KNOWN_HOSTS | default "")}} -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes
+  # Remote paths, quoted for the local shell then the remote one.
+  R_DIR: "{{shellQuote (shellQuote .PROVIDER_DIR)}}"
+  R_ACTIVE: "{{shellQuote (shellQuote (print .PROVIDER_DIR \"/\" .PROVIDER_BIN))}}"
+  R_PREVIOUS: "{{shellQuote (shellQuote (print .PROVIDER_DIR \"/\" .PROVIDER_BIN \"-previous\"))}}"
 
 tasks:
   default:
@@ -43,13 +54,13 @@ tasks:
 
   # ---------------------------------------------------------------- release build
   release:clone:
-    desc: "Clone a release tag cleanly into BUILD_DIR (VERSION=vX.Y.Z)"
+    desc: "Clone a release tag cleanly into BUILD_DIR (VERSION=vX.Y.Z); an existing clone is reused, delete it to start over"
     requires:
       vars: [VERSION, BUILD_DIR]
     status:
-      - test -d {{.BUILD_DIR}}/src/garm-provider-openstack-{{.VERSION}}
+      - test -d {{shellQuote (print .BUILD_DIR "/src/garm-provider-openstack-" .VERSION)}}
     cmds:
-      - git clone --quiet --depth 1 --branch {{.VERSION}} {{.REPO_URL}} {{.BUILD_DIR}}/src/garm-provider-openstack-{{.VERSION}}
+      - git clone --quiet --depth 1 --branch {{shellQuote .VERSION}} {{shellQuote .REPO_URL}} {{shellQuote (print .BUILD_DIR "/src/garm-provider-openstack-" .VERSION)}}
 
   release:build:
     desc: "Build a release tag for the GARM host, linux/amd64, static (VERSION=vX.Y.Z)"
@@ -62,9 +73,9 @@ tasks:
       GOOS: linux
       GOARCH: amd64
     cmds:
-      - go build -mod=vendor -trimpath -o {{.BUILD_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}} .
-      # vcs.revision must be the tag's commit and vcs.modified=false
-      - go version -m {{.BUILD_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}}
+      - go build -mod=vendor -trimpath -o {{shellQuote (print .BUILD_DIR "/" .PROVIDER_BIN "-" .VERSION)}} .
+      # Read it: vcs.revision must be the tag's commit and vcs.modified=false.
+      - go version -m {{shellQuote (print .BUILD_DIR "/" .PROVIDER_BIN "-" .VERSION)}}
 
   # ---------------------------------------------------------------- deploy
   provider:installed:
@@ -72,24 +83,27 @@ tasks:
     requires:
       vars: [GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} ls -li {{.PROVIDER_DIR}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{.R_DIR}}
 
   provider:deploy:
-    desc: "Install a built release on the GARM host and make it active; older versions stay for rollback (VERSION=vX.Y.Z)"
+    desc: "Install a built release on the GARM host and make it active; the binary it replaces stays as VERSION=previous (VERSION=vX.Y.Z)"
     requires:
       vars: [VERSION, BUILD_DIR, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - scp {{.SSH_OPTS}} {{.BUILD_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}} {{.GARM_SSH}}:{{.PROVIDER_BIN}}-{{.VERSION}}
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} sudo install -o root -g root -m 0755 {{.PROVIDER_BIN}}-{{.VERSION}} {{.PROVIDER_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}}
+      - scp {{.SSH_OPTS}} {{shellQuote (print .BUILD_DIR "/" .PROVIDER_BIN "-" .VERSION)}} {{shellQuote (print .GARM_SSH ":" .PROVIDER_BIN "-" .VERSION)}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo install -o root -g root -m 0755 {{shellQuote (shellQuote (print .PROVIDER_BIN "-" .VERSION))}} {{shellQuote (shellQuote (print .PROVIDER_DIR "/" .PROVIDER_BIN "-" .VERSION))}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} rm -f {{shellQuote (shellQuote (print .PROVIDER_BIN "-" .VERSION))}}
+      # Keep whatever is active now, even an unversioned binary, before replacing it.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{.R_ACTIVE}} {{.R_PREVIOUS}}
       - task: provider:activate
         vars: { VERSION: "{{.VERSION}}" }
 
   provider:activate:
-    desc: "Point the active provider at an installed version; also the rollback (VERSION=vX.Y.Z). GARM runs the provider per call: no restart"
+    desc: "Point the active provider at an installed version; also the rollback (VERSION=vX.Y.Z, or VERSION=previous for the binary the last deploy replaced). GARM runs the provider per call: no restart"
     requires:
       vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} sudo ln -f {{.PROVIDER_DIR}}/{{.PROVIDER_BIN}}-{{.VERSION}} {{.PROVIDER_DIR}}/{{.PROVIDER_BIN}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{shellQuote (shellQuote (print .PROVIDER_DIR "/" .PROVIDER_BIN "-" .VERSION))}} {{.R_ACTIVE}}
       - task: provider:installed
 
   # ---------------------------------------------------------------- GARM operations
@@ -100,36 +114,36 @@ tasks:
     vars:
       SINCE: '{{.SINCE | default "30 min ago"}}'
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} sudo journalctl -u garm --no-pager --since "'{{.SINCE}}'"
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo journalctl -u garm --no-pager --since {{shellQuote (shellQuote .SINCE)}}
 
   garm:pools:
     desc: List the pools
     requires:
       vars: [GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool list
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli pool list
 
   garm:pool:show:
     desc: "Show one pool, with its extra specs (POOL=<id>)"
     requires:
       vars: [POOL, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool show {{.POOL}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli pool show {{shellQuote (shellQuote .POOL)}}
 
   garm:pool:min-idle:
     desc: "Set a pool's idle runner count; 0 stops new runners (POOL=<id> N=<count>)"
     requires:
       vars: [POOL, N, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool update {{.POOL}} --min-idle-runners {{.N}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli pool update {{shellQuote (shellQuote .POOL)}} --min-idle-runners {{shellQuote (shellQuote .N)}}
 
   garm:pool:extra-specs:
     desc: "Replace a pool's extra specs with the JSON in a local file (POOL=<id> SPECS=<file>), e.g. boot_source_snapshot_id"
     requires:
       vars: [POOL, SPECS, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - scp {{.SSH_OPTS}} {{.SPECS}} {{.GARM_SSH}}:pool-{{.POOL}}-extra-specs.json
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli pool update {{.POOL}} --extra-specs-file pool-{{.POOL}}-extra-specs.json
+      - scp {{.SSH_OPTS}} {{shellQuote .SPECS}} {{shellQuote (print .GARM_SSH ":pool-" .POOL "-extra-specs.json")}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli pool update {{shellQuote (shellQuote .POOL)}} --extra-specs-file {{shellQuote (shellQuote (print "pool-" .POOL "-extra-specs.json"))}}
       - task: garm:pool:show
         vars: { POOL: "{{.POOL}}" }
 
@@ -138,21 +152,21 @@ tasks:
     requires:
       vars: [GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli runner list
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli runner list
 
   garm:runner:show:
     desc: "Show one runner: status, provider id (NAME=<runner name>)"
     requires:
       vars: [NAME, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli runner show {{.NAME}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli runner show {{shellQuote (shellQuote .NAME)}}
 
   garm:runner:rm:
     desc: "Remove one runner; GARM deletes its server (NAME=<runner name>)"
     requires:
       vars: [NAME, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{.GARM_SSH}} garm-cli runner rm {{.NAME}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli runner rm {{shellQuote (shellQuote .NAME)}}
 
   # ---------------------------------------------------------------- OpenStack project
   cloud:quota:
@@ -160,18 +174,27 @@ tasks:
     requires:
       vars: [OS_CLOUD_NAME]
     cmds:
-      - osvm quota --cloud {{.OS_CLOUD_NAME}}
+      - osvm quota --cloud {{shellQuote .OS_CLOUD_NAME}}
 
   cloud:inventory:
     desc: Servers, networks, flavors, images of the project
     requires:
       vars: [OS_CLOUD_NAME]
     cmds:
-      - osvm inventory --cloud {{.OS_CLOUD_NAME}}
+      - osvm inventory --cloud {{shellQuote .OS_CLOUD_NAME}}
 
   cloud:volume:delete:
-    desc: "Delete one unattached unnamed volume, e.g. left by a failed boot (ID=<volume id>; dry run unless CONFIRM=--confirm)"
+    desc: "Dry run: show what deleting one unattached unnamed volume would do (ID=<volume id>)"
     requires:
       vars: [ID, OS_CLOUD_NAME]
     cmds:
-      - osvm volume-delete --cloud {{.OS_CLOUD_NAME}} --unnamed --id {{.ID}} {{.CONFIRM}}
+      - osvm volume-delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}}
+
+  # A task of its own, so no variable (from the environment or garm.env) can
+  # turn the dry run into a deletion.
+  cloud:volume:delete:confirm:
+    desc: "Delete one unattached unnamed volume, e.g. left by a failed boot (ID=<volume id>); run cloud:volume:delete first"
+    requires:
+      vars: [ID, OS_CLOUD_NAME]
+    cmds:
+      - osvm volume-delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}} --confirm

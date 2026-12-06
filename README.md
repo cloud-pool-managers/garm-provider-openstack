@@ -53,15 +53,22 @@ link. GARM runs the provider per call, so no restart is needed:
 
 ```bash
 task release:build VERSION=v0.101.0     # linux/amd64, static; prints go version -m
-task provider:deploy VERSION=v0.101.0   # install and activate
+task provider:deploy VERSION=v0.101.0   # install and activate; the replaced binary stays as -previous
 task provider:installed                 # same inode as the active name = active version
-task provider:activate VERSION=v0.100.2 # rollback
+task provider:activate VERSION=previous # rollback to what the last deploy replaced
+task provider:activate VERSION=v0.100.2 # or to any installed version
 ```
 
 Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=… N=…`,
 `garm:pool:extra-specs POOL=… SPECS=file.json`, `garm:runners`, `garm:runner:show NAME=…`,
 `garm:runner:rm NAME=…`, `garm:logs SINCE='1 hour ago'`, `cloud:quota`,
-`cloud:inventory`, `cloud:volume:delete ID=…` (dry run unless `CONFIRM=--confirm`).
+`cloud:inventory`. `cloud:volume:delete ID=…` is always a dry run; the deletion
+is the separate task `cloud:volume:delete:confirm ID=…`, so no variable can turn
+one into the other.
+
+Every value is shell-quoted for the local shell, and quoted again when it is
+sent over ssh, where the remote login shell parses it a second time. ssh trusts
+only the host key in `GARM_KNOWN_HOSTS`, never the system-wide known_hosts.
 
 ## Configure
 
