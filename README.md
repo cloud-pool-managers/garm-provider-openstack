@@ -45,6 +45,7 @@ GARM_SSH=debian@garm.example.org
 GARM_KNOWN_HOSTS=/home/me/.config/garm-ci/known_hosts
 OS_CLOUD_NAME=myproject@mycloud
 BUILD_DIR=/home/me/src/garm-builds
+GARM_API_URL=https://garm.example.org:9997   # the garm-cli profile URL (task garm:cli:profiles)
 ```
 
 List the tasks with `task --list`. A release is built from a clean clone of its
@@ -60,6 +61,7 @@ task provider:activate VERSION=v0.100.2 # or to any installed version
 ```
 
 Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=… N=…`,
+`garm:pool:enabled POOL=… ENABLED=true|false`,
 `garm:pool:extra-specs POOL=… SPECS=file.json`, `garm:runners`, `garm:runner:show NAME=…`,
 `garm:runner:rm NAME=…`, `garm:logs SINCE='1 hour ago'`, `cloud:quota`,
 `cloud:inventory`. `cloud:volume:delete ID=…` is always a dry run; the deletion
@@ -111,9 +113,15 @@ task garm:deploy VERSION=v0.100.2       # fetch, verify, install, keep the old o
 task garm:rollback                      # back to garm-previous, restart
 ```
 
-`garm-previous` is whatever was active when the last `garm:deploy` ran, so
-deploying again over a release that failed to start would keep the failed one
-as previous. Every release stays unpacked: after a bad start, go back with
+`VERSION` must be a release tag `vMAJOR.MINOR.PATCH`; anything else (`../x`,
+`latest`) is refused before any command runs. The release binaries need glibc
+≥ 2.35 and the checksum step coreutils ≥ 9 (`sha256sum --ignore-missing`):
+`task garm:host:check` prints both.
+
+`garm-previous` is whatever was active when the last `garm:deploy` ran (after
+`garm:adopt`, the adopted release itself), so deploy a release other than the
+active one: deploying again over a release that failed to start would keep the
+failed one as previous. Every release stays unpacked: after a bad start, go back with
 `task garm:activate VERSION=<a good tag>` (or `garm:rollback` right away), then
 deploy again. A rollback does not undo a database migration the newer release
 applied.
@@ -122,6 +130,13 @@ applied.
 which starts `/opt/garm/garm`, so a deploy never edits the unit. The steps are
 also tasks of their own: `garm:release:fetch`, `garm:release:install`,
 `garm:activate`, `garm:unit:install`, `garm:restart`.
+
+`garm:restart` (and so deploy, activate and rollback) ends with `garm:ready`,
+which fails unless the API answers within 60 s; these tasks refuse to start
+without `GARM_API_URL`, rather than restart the service and fail afterwards. It requests `GARM_API_URL` on
+the host, sent to 127.0.0.1 with `curl --connect-to`, so the TLS certificate is
+checked against the name it covers. `garm:config:apiserver` shows the listen
+address, port and certificate, and `garm:cli:profiles` the URL to use.
 
 Every value is shell-quoted for the local shell, and quoted again when it is
 sent over ssh, where the remote login shell parses it a second time. ssh trusts
