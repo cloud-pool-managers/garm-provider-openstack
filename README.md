@@ -132,11 +132,16 @@ also tasks of their own: `garm:release:fetch`, `garm:release:install`,
 `garm:activate`, `garm:unit:install`, `garm:restart`.
 
 `garm:restart` (and so deploy, activate and rollback) ends with `garm:ready`,
-which fails unless the API answers within 60 s; these tasks refuse to start
-without `GARM_API_URL`, rather than restart the service and fail afterwards. It requests `GARM_API_URL` on
-the host, sent to 127.0.0.1 with `curl --connect-to`, so the TLS certificate is
-checked against the name it covers. `garm:config:apiserver` shows the listen
-address, port and certificate, and `garm:cli:profiles` the URL to use.
+which fails unless the API answers 2xx within about 65 s; these tasks refuse to
+start unless `GARM_API_URL` is `https://HOST[:PORT]`, rather than restart the
+service and fail afterwards. It requests `GARM_API_URL/webhooks/` on the host
+with `curl --fail --noproxy '*'`, sent to 127.0.0.1 with `--connect-to`, so the
+TLS certificate is checked against the name it covers, and a proxy's 5xx or
+another program's 404 fails the check. garm must therefore listen on loopback
+or on all addresses. Whether the check passes or fails, `garm:restart` then
+shows `systemctl status garm` and the active binaries; on a failure, read
+`garm:logs` and consider `garm:rollback`. `garm:config:apiserver` shows the
+listen address, port and certificate lines, and `garm:cli:profiles` the URL to use.
 
 Every value is shell-quoted for the local shell, and quoted again when it is
 sent over ssh, where the remote login shell parses it a second time. ssh trusts

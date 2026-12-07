@@ -18,6 +18,7 @@
 #   GARM_KNOWN_HOSTS=/home/me/.config/garm-ci/known_hosts
 #   OS_CLOUD_NAME=myproject@mycloud           # clouds.yaml entry used by osvm
 #   BUILD_DIR=/home/me/src/garm-builds        # durable directory for tag clones and binaries
+#   GARM_API_URL=https://garm.example.org:9997  # garm-cli profile URL (task garm:cli:profiles)
 #
 # Requires: https://taskfile.dev (v3), go, ssh/scp, and for the cloud tasks
 # osvm (github.com/go-fleettools/fleettools/cmd/osvm).
@@ -134,11 +135,12 @@ tasks:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sha256sum --version
 
   garm:config:apiserver:
-    desc: "Show the [apiserver] section of /etc/garm/config.toml (bind address, port, TLS certificate)"
+    desc: "Show the [apiserver] headers and the bind, port, use_tls and certificate lines of /etc/garm/config.toml (another section's bind or port shows too)"
     requires:
       vars: [GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
-      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo grep -A8 {{shellQuote (shellQuote "^\\[apiserver\\]")}} /etc/garm/config.toml
+      # Named keys only: a fixed -A window could reach [database] and its passphrase.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo grep -E {{shellQuote (shellQuote "^[[:space:]]*(\\[apiserver[].a-z]*|bind|port|use_tls|certificate|ca_certificate)[[:space:]]*(=|$)")}} /etc/garm/config.toml
 
   garm:cli:profiles:
     desc: "List the garm-cli profiles on the host (name and URL; GARM_API_URL is the current one's URL)"
@@ -223,6 +225,11 @@ tasks:
       vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
     preconditions:
       - *garm_version
+      # requires only checks that GARM_API_URL is set, so an empty value would
+      # restart garm and then fail the probe: refuse it before anything runs.
+      - &garm_api_url
+        sh: '{{if regexMatch "^https://[A-Za-z0-9.-]+(:[0-9]+)?$" .GARM_API_URL}}true{{else}}false{{end}}'
+        msg: "GARM_API_URL must be https://HOST[:PORT] (the garm-cli profile URL, task garm:cli:profiles), got {{shellQuote .GARM_API_URL}}"
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{shellQuote (shellQuote (print .GARM_HOME "/releases/garm-" .VERSION "/garm"))}} {{.R_GARM_ACTIVE}}
       - task: garm:restart
@@ -233,6 +240,7 @@ tasks:
       vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
     preconditions:
       - *garm_version
+      - *garm_api_url
     cmds:
       - task: garm:release:fetch
         vars: { VERSION: "{{.VERSION}}" }
@@ -246,31 +254,41 @@ tasks:
     desc: Make the binary the last garm:deploy replaced active again and restart the service
     requires:
       vars: [GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
+    preconditions:
+      - *garm_api_url
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{.R_GARM_PREVIOUS}} {{.R_GARM_ACTIVE}}
       - task: garm:restart
 
   garm:restart:
-    desc: Restart the garm service, wait until its API answers (60 s at most, else the task fails), then show its state and the binary it runs
+    desc: "Restart the garm service, wait until its API answers 2xx (about 65 s at most, else the task fails), then show its state and the binary it runs, even when the wait failed (garm:logs, garm:rollback)"
     requires:
       vars: [GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
+    preconditions:
+      - *garm_api_url
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo systemctl restart garm
+      # Deferred: they run after garm:ready even when it fails, so a failed
+      # restart still prints the unit's state and the binary it runs.
+      - defer: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{.R_GARM_HOME}}
+      - defer: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl status --no-pager --lines 20 garm
       - task: garm:ready
-      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl status --no-pager --lines 20 garm
-      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{.R_GARM_HOME}}
 
   garm:ready:
-    desc: "Wait until the GARM API answers on the host (60 s at most, else the task fails); GARM_API_URL = the garm-cli profile URL (task garm:cli:profiles)"
+    desc: "Wait until the GARM API answers 2xx on the host (about 65 s at most, else the task fails); GARM_API_URL = the garm-cli profile URL (task garm:cli:profiles); garm must listen on loopback or all addresses"
     requires:
       vars: [GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
+    preconditions:
+      - *garm_api_url
     cmds:
-      # Any HTTP answer means the API listens (there is no unauthenticated health
-      # route); a refused or silent port is retried, then fails the task.
-      # GARM_API_URL carries the name the TLS certificate covers, so the
-      # certificate is verified; --connect-to sends the request to 127.0.0.1 on
-      # the same port, so the check measures this host's process, not DNS.
-      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} curl --silent --show-error --output /dev/null --write-out {{shellQuote (shellQuote "garm API answered HTTP %{http_code}\n")}} --max-time 5 --retry 30 --retry-delay 2 --retry-max-time 60 --retry-connrefused --connect-to {{shellQuote "::127.0.0.1:"}} {{shellQuote (shellQuote (print .GARM_API_URL "/webhooks/"))}}
+      # GET /webhooks/ answers 200 without authentication and without side
+      # effect; --fail makes any other answer (a proxy's 502, a stranger's 404)
+      # fail the task once the retries are spent. A refused or silent port is
+      # retried too. GARM_API_URL carries the name the TLS certificate covers,
+      # so the certificate is verified; --connect-to sends the request to
+      # 127.0.0.1 on the same port and --noproxy keeps any proxy of the host
+      # out, so the check measures this host's process, not DNS or a proxy.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} curl --fail --silent --show-error --noproxy {{shellQuote (shellQuote "*")}} --output /dev/null --write-out {{shellQuote (shellQuote "garm API answered HTTP %{http_code}\n")}} --max-time 5 --retry 30 --retry-delay 2 --retry-max-time 60 --retry-connrefused --connect-to {{shellQuote "::127.0.0.1:"}} {{shellQuote (shellQuote (print .GARM_API_URL "/webhooks/"))}}
 
   garm:logs:
     desc: "GARM journal on the host (SINCE='30 min ago' by default)"
