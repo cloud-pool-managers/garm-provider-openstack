@@ -122,6 +122,31 @@ tasks:
   # Layout on the host: each release unpacked in /opt/garm/releases/garm-<tag>/;
   # /opt/garm/garm is a hard link to the active one (the unit starts it) and
   # /opt/garm/garm-previous to the one the last deploy replaced.
+  #
+  # Every task that takes VERSION refuses anything but vMAJOR.MINOR.PATCH, so
+  # a value such as ../x can never name a path outside /opt/garm/releases.
+  garm:host:check:
+    desc: "Print what the garm releases need on the host: glibc >= 2.35 (ldd) and coreutils >= 9 (sha256sum --ignore-missing must fail when no listed file exists)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ldd --version
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sha256sum --version
+
+  garm:config:apiserver:
+    desc: "Show the [apiserver] section of /etc/garm/config.toml (bind address, port, TLS certificate)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo grep -A8 {{shellQuote (shellQuote "^\\[apiserver\\]")}} /etc/garm/config.toml
+
+  garm:cli:profiles:
+    desc: "List the garm-cli profiles on the host (name and URL; GARM_API_URL is the current one's URL)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli profile list
+
   garm:installed:
     desc: Show the garm unit (which binary it starts), the active and previous binaries (same inode = same version) and the unpacked releases
     requires:
@@ -135,6 +160,11 @@ tasks:
     desc: "Download a release archive of cloud-pool-managers/garm on the GARM host and check it against the release's SHA256SUMS (VERSION=vX.Y.Z)"
     requires:
       vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    preconditions:
+      # The program true or false, chosen by the template: no shell logic.
+      - &garm_version
+        sh: '{{if regexMatch "^v[0-9]+\\.[0-9]+\\.[0-9]+$" .VERSION}}true{{else}}false{{end}}'
+        msg: "VERSION must be a release tag vMAJOR.MINOR.PATCH, got {{shellQuote .VERSION}}"
     vars:
       TARBALL: "garm-{{.VERSION}}-linux-amd64.tar.gz"
       URL: "{{.GARM_REPO_URL}}/releases/download/{{.VERSION}}"
@@ -149,6 +179,8 @@ tasks:
     desc: "Unpack a fetched release into /opt/garm/releases/garm-VERSION, owned by root; it is not active yet (VERSION=vX.Y.Z)"
     requires:
       vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    preconditions:
+      - *garm_version
     vars:
       TARBALL: "garm-{{.VERSION}}-linux-amd64.tar.gz"
       DIR: "{{.GARM_HOME}}/releases/garm-{{.VERSION}}"
@@ -162,11 +194,16 @@ tasks:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{shellQuote (shellQuote .DIR)}}
 
   garm:adopt:
-    desc: "Once per host: point /opt/garm/garm at the unpacked release the unit runs today, without a restart, then install the drop-in that starts /opt/garm/garm (VERSION=the running vX.Y.Z)"
+    desc: "Once per host: point /opt/garm/garm (and garm-previous) at the unpacked release the unit runs today, without a restart, then install the drop-in that starts /opt/garm/garm (VERSION=the running vX.Y.Z)"
     requires:
       vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    preconditions:
+      - *garm_version
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{shellQuote (shellQuote (print .GARM_HOME "/releases/garm-" .VERSION "/garm"))}} {{.R_GARM_ACTIVE}}
+      # Previous = active, so a garm:rollback right after adopting is a no-op
+      # rather than a jump to whatever an older layout left there.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{.R_GARM_ACTIVE}} {{.R_GARM_PREVIOUS}}
       - task: garm:unit:install
 
   garm:unit:install:
@@ -183,15 +220,19 @@ tasks:
   garm:activate:
     desc: "Make an unpacked release the active garm and restart the service (VERSION=vX.Y.Z); garm:rollback undoes the last garm:deploy"
     requires:
-      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
+    preconditions:
+      - *garm_version
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{shellQuote (shellQuote (print .GARM_HOME "/releases/garm-" .VERSION "/garm"))}} {{.R_GARM_ACTIVE}}
       - task: garm:restart
 
   garm:deploy:
-    desc: "Fetch, check, unpack and activate a release; the binary it replaces stays as /opt/garm/garm-previous (VERSION=vX.Y.Z)"
+    desc: "Fetch, check, unpack and activate a release; the binary it replaces stays as /opt/garm/garm-previous, so deploy a release other than the active one (VERSION=vX.Y.Z)"
     requires:
-      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
+    preconditions:
+      - *garm_version
     cmds:
       - task: garm:release:fetch
         vars: { VERSION: "{{.VERSION}}" }
@@ -204,19 +245,32 @@ tasks:
   garm:rollback:
     desc: Make the binary the last garm:deploy replaced active again and restart the service
     requires:
-      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{.R_GARM_PREVIOUS}} {{.R_GARM_ACTIVE}}
       - task: garm:restart
 
   garm:restart:
-    desc: Restart the garm service, then show its state and the binary it runs
+    desc: Restart the garm service, wait until its API answers (60 s at most, else the task fails), then show its state and the binary it runs
     requires:
-      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo systemctl restart garm
+      - task: garm:ready
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl status --no-pager --lines 20 garm
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{.R_GARM_HOME}}
+
+  garm:ready:
+    desc: "Wait until the GARM API answers on the host (60 s at most, else the task fails); GARM_API_URL = the garm-cli profile URL (task garm:cli:profiles)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS, GARM_API_URL]
+    cmds:
+      # Any HTTP answer means the API listens (there is no unauthenticated health
+      # route); a refused or silent port is retried, then fails the task.
+      # GARM_API_URL carries the name the TLS certificate covers, so the
+      # certificate is verified; --connect-to sends the request to 127.0.0.1 on
+      # the same port, so the check measures this host's process, not DNS.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} curl --silent --show-error --output /dev/null --write-out {{shellQuote (shellQuote "garm API answered HTTP %{http_code}\n")}} --max-time 5 --retry 30 --retry-delay 2 --retry-max-time 60 --retry-connrefused --connect-to {{shellQuote "::127.0.0.1:"}} {{shellQuote (shellQuote (print .GARM_API_URL "/webhooks/"))}}
 
   garm:logs:
     desc: "GARM journal on the host (SINCE='30 min ago' by default)"
@@ -247,6 +301,18 @@ tasks:
       vars: [POOL, N, GARM_SSH, GARM_KNOWN_HOSTS]
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli pool update {{shellQuote (shellQuote .POOL)}} --min-idle-runners {{shellQuote (shellQuote .N)}}
+
+  garm:pool:enabled:
+    desc: "Enable or disable a pool; a disabled pool starts no runner and takes no job (POOL=<id> ENABLED=true|false)"
+    requires:
+      vars:
+        - POOL
+        - name: ENABLED
+          enum: ["true", "false"]
+        - GARM_SSH
+        - GARM_KNOWN_HOSTS
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli pool update {{shellQuote (shellQuote .POOL)}} {{shellQuote (shellQuote (print "--enabled=" .ENABLED))}}
 
   garm:pool:extra-specs:
     desc: "Replace a pool's extra specs with the JSON in a local file (POOL=<id> SPECS=<file>), e.g. boot_source_snapshot_id"
