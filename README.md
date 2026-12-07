@@ -75,9 +75,22 @@ task cloud:volume:snapshot VOLUME=<volume id> NAME=win-golden-snap
 # then set "boot_source_snapshot_id": "<snapshot id>" with garm:pool:extra-specs
 ```
 
-Both are idempotent by name: a re-run reuses the volume or snapshot of that
-name, waiting if it is still being built, and refuses a volume made from
-another image or smaller than `SIZE_GB`.
+Both are idempotent, and neither deletes anything:
+
+- `cloud:volume:from-image` reuses the volume named `NAME`, waiting if it is
+  still being built. It refuses that volume if it has no
+  `volume_image_metadata` image id (its source cannot be confirmed), if it
+  was made from another image, if it is smaller than `SIZE_GB`, or if it is in
+  any status other than creating, downloading or available (so a golden volume
+  left attached, `in-use`, is refused). It also refuses when several volumes
+  share that name. A new volume needs an `active` image and a `SIZE_GB` of at
+  least the image's `min_disk`.
+- `cloud:volume:snapshot` reuses a snapshot only when both its name and its
+  volume match: a snapshot named `NAME` of another volume is not reused, and
+  a new one is created. It waits for a snapshot that is still being created.
+  It refuses when several snapshots of that volume share the name, or when the
+  existing one is in any status other than creating or available (error,
+  deleting, …). A new snapshot needs the volume to be `available`.
 
 Every value is shell-quoted for the local shell, and quoted again when it is
 sent over ssh, where the remote login shell parses it a second time. ssh trusts
