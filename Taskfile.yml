@@ -1,6 +1,8 @@
-# Operator recipes for building, deploying and running garm-provider-openstack.
+# Operator recipes for building, deploying and running garm-provider-openstack,
+# and for deploying the GARM server itself (cloud-pool-managers/garm releases,
+# the garm:* tasks).
 #
-# Every task only invokes programs (go, git, scp, ssh, garm-cli, osvm); there
+# Every task only invokes programs (go, git, curl, scp, ssh, garm-cli, osvm); there
 # is no shell logic here on purpose. `task --list` is the documentation.
 #
 # Quoting: a value is parsed by Task's own shell, and a value sent over ssh is
@@ -29,11 +31,20 @@ vars:
   PROVIDER_BIN: garm-provider-openstack
   REPO_URL: https://github.com/cloud-pool-managers/garm-provider-openstack
   # Only the pinned file is trusted: the system-wide known_hosts is ignored.
-  SSH_OPTS: -o UserKnownHostsFile={{shellQuote (.GARM_KNOWN_HOSTS | default "")}} -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes
+  # One shared connection per minute: the host resets bursts of new SSH
+  # connections (kex_exchange_identification), and a deploy makes about ten.
+  SSH_OPTS: -o UserKnownHostsFile={{shellQuote (.GARM_KNOWN_HOSTS | default "")}} -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o ControlMaster=auto -o ControlPath=~/.ssh/cpm-garm-%C -o ControlPersist=60
   # Remote paths, quoted for the local shell then the remote one.
   R_DIR: "{{shellQuote (shellQuote .PROVIDER_DIR)}}"
   R_ACTIVE: "{{shellQuote (shellQuote (print .PROVIDER_DIR \"/\" .PROVIDER_BIN))}}"
   R_PREVIOUS: "{{shellQuote (shellQuote (print .PROVIDER_DIR \"/\" .PROVIDER_BIN \"-previous\"))}}"
+  # The GARM server itself, from its release assets.
+  GARM_HOME: /opt/garm
+  GARM_REPO_URL: https://github.com/cloud-pool-managers/garm
+  R_GARM_HOME: "{{shellQuote (shellQuote .GARM_HOME)}}"
+  R_GARM_RELEASES: "{{shellQuote (shellQuote (print .GARM_HOME \"/releases\"))}}"
+  R_GARM_ACTIVE: "{{shellQuote (shellQuote (print .GARM_HOME \"/garm\"))}}"
+  R_GARM_PREVIOUS: "{{shellQuote (shellQuote (print .GARM_HOME \"/garm-previous\"))}}"
 
 tasks:
   default:
@@ -107,6 +118,106 @@ tasks:
       - task: provider:installed
 
   # ---------------------------------------------------------------- GARM operations
+  # ---------------------------------------------------------------- GARM server (cloud-pool-managers/garm)
+  # Layout on the host: each release unpacked in /opt/garm/releases/garm-<tag>/;
+  # /opt/garm/garm is a hard link to the active one (the unit starts it) and
+  # /opt/garm/garm-previous to the one the last deploy replaced.
+  garm:installed:
+    desc: Show the garm unit (which binary it starts), the active and previous binaries (same inode = same version) and the unpacked releases
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl cat garm
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{.R_GARM_HOME}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -liR {{.R_GARM_RELEASES}}
+
+  garm:release:fetch:
+    desc: "Download a release archive of cloud-pool-managers/garm on the GARM host and check it against the release's SHA256SUMS (VERSION=vX.Y.Z)"
+    requires:
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    vars:
+      TARBALL: "garm-{{.VERSION}}-linux-amd64.tar.gz"
+      URL: "{{.GARM_REPO_URL}}/releases/download/{{.VERSION}}"
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} curl -fsSL -o {{shellQuote (shellQuote .TARBALL)}} {{shellQuote (shellQuote (print .URL "/" .TARBALL))}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} curl -fsSL -o {{shellQuote (shellQuote (print "garm-" .VERSION "-SHA256SUMS"))}} {{shellQuote (shellQuote (print .URL "/SHA256SUMS"))}}
+      # coreutils >= 9 fails when no listed file was found, so a renamed asset cannot pass.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sha256sum --check --strict --ignore-missing {{shellQuote (shellQuote (print "garm-" .VERSION "-SHA256SUMS"))}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} tar -tvzf {{shellQuote (shellQuote .TARBALL)}}
+
+  garm:release:install:
+    desc: "Unpack a fetched release into /opt/garm/releases/garm-VERSION, owned by root; it is not active yet (VERSION=vX.Y.Z)"
+    requires:
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    vars:
+      TARBALL: "garm-{{.VERSION}}-linux-amd64.tar.gz"
+      DIR: "{{.GARM_HOME}}/releases/garm-{{.VERSION}}"
+    cmds:
+      # Checked again here, so running this step alone never unpacks an archive
+      # that garm:release:fetch refused (it stays in $HOME when the check fails).
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sha256sum --check --strict --ignore-missing {{shellQuote (shellQuote (print "garm-" .VERSION "-SHA256SUMS"))}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo install -d -o root -g root -m 0755 {{shellQuote (shellQuote .DIR)}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo tar -xzf {{shellQuote (shellQuote .TARBALL)}} --no-same-owner -C {{shellQuote (shellQuote .DIR)}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} rm -f {{shellQuote (shellQuote .TARBALL)}} {{shellQuote (shellQuote (print "garm-" .VERSION "-SHA256SUMS"))}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{shellQuote (shellQuote .DIR)}}
+
+  garm:adopt:
+    desc: "Once per host: point /opt/garm/garm at the unpacked release the unit runs today, without a restart, then install the drop-in that starts /opt/garm/garm (VERSION=the running vX.Y.Z)"
+    requires:
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{shellQuote (shellQuote (print .GARM_HOME "/releases/garm-" .VERSION "/garm"))}} {{.R_GARM_ACTIVE}}
+      - task: garm:unit:install
+
+  garm:unit:install:
+    desc: "Install deploy/garm.service.d/10-fork.conf, which makes the garm unit start /opt/garm/garm (no restart); /opt/garm/garm must exist, see garm:adopt"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - scp {{.SSH_OPTS}} deploy/garm.service.d/10-fork.conf {{shellQuote (print .GARM_SSH ":garm-10-fork.conf")}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo install -D -o root -g root -m 0644 garm-10-fork.conf /etc/systemd/system/garm.service.d/10-fork.conf
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} rm -f garm-10-fork.conf
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo systemctl daemon-reload
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl cat garm
+
+  garm:activate:
+    desc: "Make an unpacked release the active garm and restart the service (VERSION=vX.Y.Z); garm:rollback undoes the last garm:deploy"
+    requires:
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{shellQuote (shellQuote (print .GARM_HOME "/releases/garm-" .VERSION "/garm"))}} {{.R_GARM_ACTIVE}}
+      - task: garm:restart
+
+  garm:deploy:
+    desc: "Fetch, check, unpack and activate a release; the binary it replaces stays as /opt/garm/garm-previous (VERSION=vX.Y.Z)"
+    requires:
+      vars: [VERSION, GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - task: garm:release:fetch
+        vars: { VERSION: "{{.VERSION}}" }
+      - task: garm:release:install
+        vars: { VERSION: "{{.VERSION}}" }
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{.R_GARM_ACTIVE}} {{.R_GARM_PREVIOUS}}
+      - task: garm:activate
+        vars: { VERSION: "{{.VERSION}}" }
+
+  garm:rollback:
+    desc: Make the binary the last garm:deploy replaced active again and restart the service
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{.R_GARM_PREVIOUS}} {{.R_GARM_ACTIVE}}
+      - task: garm:restart
+
+  garm:restart:
+    desc: Restart the garm service, then show its state and the binary it runs
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo systemctl restart garm
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl status --no-pager --lines 20 garm
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{.R_GARM_HOME}}
+
   garm:logs:
     desc: "GARM journal on the host (SINCE='30 min ago' by default)"
     requires:
