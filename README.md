@@ -138,7 +138,8 @@ service and fail afterwards. It requests `GARM_API_URL/webhooks/` on the host
 with `curl --fail --noproxy '*'`, sent to 127.0.0.1 with `--connect-to`, so the
 TLS certificate is checked against the name it covers, and a proxy's 5xx or
 another program's 404 fails the check. garm must therefore listen on loopback
-or on all addresses. Whether the check passes or fails, `garm:restart` then
+or on all addresses, and serve TLS: a garm reached over plain `http://` cannot
+use deploy, activate, rollback or restart. Whether the restart or the check passes or fails, `garm:restart` then
 shows `systemctl status garm` and the active binaries; on a failure, read
 `garm:logs` and consider `garm:rollback`. `garm:config:apiserver` shows the
 listen address, port and certificate lines, and `garm:cli:profiles` the URL to use.
