@@ -89,8 +89,8 @@ Both are idempotent, and neither deletes anything:
   volume match: a snapshot named `NAME` of another volume is not reused, and
   a new one is created. It waits for a snapshot that is still being created.
   It refuses when several snapshots of that volume share the name, or when the
-  existing one is in an error state. A new snapshot needs the volume to be
-  `available`.
+  existing one is in any status other than creating or available (error,
+  deleting, …). A new snapshot needs the volume to be `available`.
 
 Every value is shell-quoted for the local shell, and quoted again when it is
 sent over ssh, where the remote login shell parses it a second time. ssh trusts
