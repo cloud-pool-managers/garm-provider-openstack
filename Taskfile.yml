@@ -198,3 +198,21 @@ tasks:
       vars: [ID, OS_CLOUD_NAME]
     cmds:
       - osvm volume-delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}} --confirm
+
+  # Golden boot volume: convert the runner image once, snapshot it, and point
+  # the pool's boot_source_snapshot_id at the snapshot (garm:pool:extra-specs).
+  # Both verbs are idempotent by NAME: a re-run reuses the volume or snapshot
+  # of that name (waiting if it is still being built) and never duplicates it.
+  cloud:volume:from-image:
+    desc: "Convert an image to a named volume once (IMAGE=<image id> NAME=<volume name> SIZE_GB=<GiB>)"
+    requires:
+      vars: [IMAGE, NAME, SIZE_GB, OS_CLOUD_NAME]
+    cmds:
+      - osvm volume-from-image --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
+
+  cloud:volume:snapshot:
+    desc: "Snapshot a volume under a name (VOLUME=<volume id> NAME=<snapshot name>); its id goes in boot_source_snapshot_id"
+    requires:
+      vars: [VOLUME, NAME, OS_CLOUD_NAME]
+    cmds:
+      - osvm volume-snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}

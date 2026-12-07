@@ -66,6 +66,19 @@ Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=�
 is the separate task `cloud:volume:delete:confirm ID=…`, so no variable can turn
 one into the other.
 
+Golden boot volume, so runners clone a Ceph volume instead of converting the
+image at every boot:
+
+```sh
+task cloud:volume:from-image IMAGE=<image id> NAME=win-golden SIZE_GB=80
+task cloud:volume:snapshot VOLUME=<volume id> NAME=win-golden-snap
+# then set "boot_source_snapshot_id": "<snapshot id>" with garm:pool:extra-specs
+```
+
+Both are idempotent by name: a re-run reuses the volume or snapshot of that
+name, waiting if it is still being built, and refuses a volume made from
+another image or smaller than `SIZE_GB`.
+
 Every value is shell-quoted for the local shell, and quoted again when it is
 sent over ssh, where the remote login shell parses it a second time. ssh trusts
 only the host key in `GARM_KNOWN_HOSTS`, never the system-wide known_hosts.
