@@ -153,6 +153,9 @@ tasks:
       TARBALL: "garm-{{.VERSION}}-linux-amd64.tar.gz"
       DIR: "{{.GARM_HOME}}/releases/garm-{{.VERSION}}"
     cmds:
+      # Checked again here, so running this step alone never unpacks an archive
+      # that garm:release:fetch refused (it stays in $HOME when the check fails).
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sha256sum --check --strict --ignore-missing {{shellQuote (shellQuote (print "garm-" .VERSION "-SHA256SUMS"))}}
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo install -d -o root -g root -m 0755 {{shellQuote (shellQuote .DIR)}}
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo tar -xzf {{shellQuote (shellQuote .TARBALL)}} --no-same-owner -C {{shellQuote (shellQuote .DIR)}}
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} rm -f {{shellQuote (shellQuote .TARBALL)}} {{shellQuote (shellQuote (print "garm-" .VERSION "-SHA256SUMS"))}}

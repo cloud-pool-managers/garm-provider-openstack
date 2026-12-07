@@ -104,10 +104,19 @@ Releases are kept side by side under `/opt/garm/releases/garm-<tag>/`, and
 
 ```bash
 task garm:installed                     # unit, drop-ins, and the inode of each release
-task garm:adopt VERSION=v0.100.0        # once per host: link the running release, install the drop-in
+task garm:release:fetch VERSION=v0.100.0   # once per host, before adopt: the release the unit runs today
+task garm:release:install VERSION=v0.100.0
+task garm:adopt VERSION=v0.100.0        # once per host: link that release, install the drop-in
 task garm:deploy VERSION=v0.100.2       # fetch, verify, install, keep the old one as garm-previous, restart
 task garm:rollback                      # back to garm-previous, restart
 ```
+
+`garm-previous` is whatever was active when the last `garm:deploy` ran, so
+deploying again over a release that failed to start would keep the failed one
+as previous. Every release stays unpacked: after a bad start, go back with
+`task garm:activate VERSION=<a good tag>` (or `garm:rollback` right away), then
+deploy again. A rollback does not undo a database migration the newer release
+applied.
 
 `garm:adopt` installs [`deploy/garm.service.d/10-fork.conf`](deploy/garm.service.d/10-fork.conf),
 which starts `/opt/garm/garm`, so a deploy never edits the unit. The steps are
