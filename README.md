@@ -92,9 +92,33 @@ Both are idempotent, and neither deletes anything:
   existing one is in any status other than creating or available (error,
   deleting, …). A new snapshot needs the volume to be `available`.
 
+### GARM server
+
+The GARM server itself runs a release of
+[cloud-pool-managers/garm](https://github.com/cloud-pool-managers/garm). GARM
+links against SQLite through cgo, so it is not cross-built here: the deploy
+downloads the `linux-amd64` archive that the fork's CI attaches to the release,
+and checks it against the release's `SHA256SUMS` before extracting it.
+Releases are kept side by side under `/opt/garm/releases/garm-<tag>/`, and
+`/opt/garm/garm` is a hard link to the active one:
+
+```bash
+task garm:installed                     # unit, drop-ins, and the inode of each release
+task garm:adopt VERSION=v0.100.0        # once per host: link the running release, install the drop-in
+task garm:deploy VERSION=v0.100.2       # fetch, verify, install, keep the old one as garm-previous, restart
+task garm:rollback                      # back to garm-previous, restart
+```
+
+`garm:adopt` installs [`deploy/garm.service.d/10-fork.conf`](deploy/garm.service.d/10-fork.conf),
+which starts `/opt/garm/garm`, so a deploy never edits the unit. The steps are
+also tasks of their own: `garm:release:fetch`, `garm:release:install`,
+`garm:activate`, `garm:unit:install`, `garm:restart`.
+
 Every value is shell-quoted for the local shell, and quoted again when it is
 sent over ssh, where the remote login shell parses it a second time. ssh trusts
 only the host key in `GARM_KNOWN_HOSTS`, never the system-wide known_hosts.
+The tasks share one ssh connection (`ControlMaster`, kept 60 s): the host
+resets bursts of new connections, and a deploy opens about ten.
 
 ## Configure
 
