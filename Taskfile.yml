@@ -267,11 +267,12 @@ tasks:
     preconditions:
       - *garm_api_url
     cmds:
-      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo systemctl restart garm
-      # Deferred: they run after garm:ready even when it fails, so a failed
-      # restart still prints the unit's state and the binary it runs.
+      # Deferred, and declared before the restart: they run last even when the
+      # restart or garm:ready fails, so a failure still prints the unit's state
+      # and the binary it runs (in reverse order: status, then ls).
       - defer: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ls -li {{.R_GARM_HOME}}
       - defer: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl status --no-pager --lines 20 garm
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo systemctl restart garm
       - task: garm:ready
 
   garm:ready:
