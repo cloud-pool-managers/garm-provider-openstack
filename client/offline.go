@@ -172,6 +172,9 @@ func (o *OpenstackClient) CreateServerFromOfflineEditedVolume(ctx context.Contex
 const (
 	OfflineMetadataKey = "garm-offline"
 	OfflineCreatedKey  = "garm-offline-created"
+	// OfflineHostKey holds the Nova server id of the host that created the
+	// volume; only that host reaps it.
+	OfflineHostKey = "garm-offline-host"
 
 	// offlineAgeMargin is added to the sum of the bounded waits to give the age
 	// below which the reaper never touches a volume, whatever its lock says:
@@ -194,7 +197,8 @@ func offlineAgeFloor(vol, attach time.Duration) time.Duration {
 }
 
 // ReapOfflineVolumes deletes the volumes this feature left behind: those that
-// carry OfflineMetadataKey, are older than the age floor, whose lock no
+// carry OfflineMetadataKey and an OfflineHostKey equal to hostServerID (a
+// volume stamped by another host, or by none, is left alone), are older than the age floor, whose lock no
 // process holds, and are either available, in error, or in-use on
 // hostServerID. A volume in any other state, or attached to another server, is
 // never touched. At most maxReapPerCall volumes are handled per call.
@@ -250,6 +254,11 @@ func reapable(v volumes.Volume, hostServerID string) (attached, ok bool) {
 	if _, tagged := v.Metadata[OfflineMetadataKey]; !tagged {
 		return false, false
 	}
+	// Two GARM hosts may share a project: a volume is only ever reaped by the
+	// host that created it. A volume without the stamp is left alone.
+	if v.Metadata[OfflineHostKey] != hostServerID {
+		return false, false
+	}
 	switch {
 	case v.Status == "available" || strings.HasPrefix(v.Status, "error"):
 		return false, true
@@ -303,6 +312,7 @@ func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec Offline
 	// Set last: a user property must not be able to hide the volume from the reaper.
 	meta[OfflineMetadataKey] = spec.RunnerName
 	meta[OfflineCreatedKey] = time.Now().UTC().Format(time.RFC3339)
+	meta[OfflineHostKey] = spec.ProviderServerID
 	vol, cerr := volumes.Create(ctx, o.volume, volumes.CreateOpts{
 		Name:       spec.RunnerName,
 		Size:       spec.SizeGB,

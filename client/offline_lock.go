@@ -17,7 +17,6 @@ package client
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 )
@@ -80,22 +79,6 @@ func sameLockFile(f *os.File, path string) bool {
 	fi, ferr := f.Stat()
 	pi, perr := os.Lstat(path)
 	return ferr == nil && perr == nil && os.SameFile(fi, pi)
-}
-
-// prepareLockDir creates dir (mode 0700) when it is absent, and refuses one
-// that is not a private directory of the current user.
-func prepareLockDir(dir string) error {
-	fi, err := os.Lstat(dir)
-	if errors.Is(err, fs.ErrNotExist) {
-		if err = os.Mkdir(dir, 0o700); err != nil {
-			return fmt.Errorf("offline lock: cannot create %s (the garm unit needs RuntimeDirectory=garm-offline): %w", dir, err)
-		}
-		fi, err = os.Lstat(dir)
-	}
-	if err != nil {
-		return fmt.Errorf("offline lock: cannot read %s: %w", dir, err)
-	}
-	return checkLockDir(dir, fi)
 }
 
 // Release unlinks the lock file, then unlocks it. It is safe on a nil lock.

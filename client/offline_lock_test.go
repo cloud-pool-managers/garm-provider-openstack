@@ -121,12 +121,6 @@ func makeLeftover(f *fakeCloud) {
 	leftover(f, "available")
 }
 
-func volumeExists(f *fakeCloud) bool {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return f.exists
-}
-
 // The other direction: a create in another process holds the lock, this
 // process reaps and must leave the volume alone. The kernel then drops the lock
 // of the SIGKILLed holder, whose volume becomes reapable.

@@ -66,11 +66,19 @@ func TestOfflineVolumeIsTaggedForTheReaper(t *testing.T) {
 	cli := setupOfflineCloud(t, f)
 	spec, _, _ := offlineFixture(f)
 	spec.Metadata[OfflineMetadataKey] = "someone-else"
+	spec.Metadata[OfflineHostKey] = "someone-else"
 
 	_, err := cli.CreateServerFromOfflineEditedVolume(context.Background(), servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, spec)
 	require.NoError(t, err)
 	assert.Equal(t, "garm-abc123", f.meta[OfflineMetadataKey])
 	assert.Equal(t, "pool-1", f.meta["garm-pool-id"])
+	assert.Equal(t, offProvID, f.meta[OfflineHostKey], "stamped with the provider's server id, whatever a user property says")
+}
+
+func volumeExists(f *fakeCloud) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.exists
 }
 
 const oldStamp = "2020-01-01T00:00:00Z"
@@ -83,6 +91,7 @@ func staleVolume(f *fakeCloud, runner, server string, tagged bool) {
 	f.meta[OfflineCreatedKey] = oldStamp
 	if tagged {
 		f.meta[OfflineMetadataKey] = runner
+		f.meta[OfflineHostKey] = offProvID
 	}
 }
 
@@ -116,6 +125,13 @@ func TestReapOfflineVolumes(t *testing.T) {
 		{"younger than the age floor", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineCreatedKey] = young }, false, offProvID, false, false, ""},
 		{"no creation time", func(f *fakeCloud) { leftover(f, "available"); delete(f.meta, OfflineCreatedKey) }, false, offProvID, false, false, ""},
 		{"unreadable creation time", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineCreatedKey] = "yesterday" }, false, offProvID, false, false, ""},
+		{"foreign host: old available volume stamped by another host", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineHostKey] = "other-garm-host" }, false, offProvID, false, false, ""},
+		{"foreign host: in-use on this host but stamped by another", func(f *fakeCloud) {
+			staleVolume(f, "garm-old", offProvID, true)
+			f.meta[OfflineHostKey] = "other-garm-host"
+		}, false, offProvID, false, false, ""},
+		{"volume without a host stamp", func(f *fakeCloud) { leftover(f, "available"); delete(f.meta, OfflineHostKey) }, false, offProvID, false, false, ""},
+		{"empty host stamp", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineHostKey] = "" }, false, offProvID, false, false, ""},
 		{"no host id", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true) }, false, "", false, false, "empty host server id"},
 		{"listing fails", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.failList = true }, false, offProvID, false, false, "failed to list volumes"},
 		{"listing unreadable", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.badList = true }, false, offProvID, false, false, "unmarshal"},

@@ -157,7 +157,7 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 		f.listQueries = append(f.listQueries, r.URL.RawQuery)
 		var entries []string
 		for i := 0; i < f.extraLeftovers; i++ {
-			entries = append(entries, fmt.Sprintf(`{"id":"%08d-2222-3333-4444-555555555555","status":"available","size":2,"metadata":{%q:"old",%q:"2020-01-01T00:00:00Z"},"attachments":[]}`, i+1, OfflineMetadataKey, OfflineCreatedKey))
+			entries = append(entries, fmt.Sprintf(`{"id":"%08d-2222-3333-4444-555555555555","status":"available","size":2,"metadata":{%q:"old",%q:"2020-01-01T00:00:00Z",%q:%q},"attachments":[]}`, i+1, OfflineMetadataKey, OfflineCreatedKey, OfflineHostKey, offProvID))
 		}
 		if f.exists {
 			meta, _ := json.Marshal(f.meta)
