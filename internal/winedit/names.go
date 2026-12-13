@@ -53,13 +53,16 @@ func NetBIOS(host string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	return netbiosOf(h)
+}
+
+// netbiosOf is NetBIOS for a host name Hostname has already validated: it ends
+// in a letter or a digit, so the cut tail is never empty.
+func netbiosOf(h string) (string, error) {
 	if len(h) > MaxNetBIOS {
 		h = h[len(h)-MaxNetBIOS:]
 	}
 	h = strings.ToUpper(strings.TrimLeft(h, "-."))
-	if h == "" {
-		return "", fmt.Errorf("the runner name %q leaves no NetBIOS name", host)
-	}
 	if strings.Trim(h, "0123456789") == "" {
 		return "", fmt.Errorf("the NetBIOS name %q is made of digits only, Windows refuses it", h)
 	}

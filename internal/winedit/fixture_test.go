@@ -597,9 +597,21 @@ type memDisk struct {
 	syncs   int
 	syncErr error
 	failAt  int // 1-based write number that fails, 0 never
+
+	reads      int
+	readFail   [2]int64                           // a read overlapping [from,to) fails; zero range never
+	onRead     func(m *memDisk, off int64, n int) // runs before every read
+	syncFailAt int                                // when > 0, only that 1-based Sync returns syncErr
 }
 
 func (m *memDisk) ReadAt(p []byte, off int64) (int, error) {
+	m.reads++
+	if m.onRead != nil {
+		m.onRead(m, off, len(p))
+	}
+	if m.readFail[1] > m.readFail[0] && off < m.readFail[1] && off+int64(len(p)) > m.readFail[0] {
+		return 0, errInjected
+	}
 	if off < 0 || off > int64(len(m.b)) {
 		return 0, bytes.ErrTooLarge
 	}
@@ -621,4 +633,10 @@ func (m *memDisk) WriteAt(p []byte, off int64) (int, error) {
 	return copy(m.b[off:], p), nil
 }
 
-func (m *memDisk) Sync() error { m.syncs++; return m.syncErr }
+func (m *memDisk) Sync() error {
+	m.syncs++
+	if m.syncFailAt > 0 && m.syncs != m.syncFailAt {
+		return nil
+	}
+	return m.syncErr
+}

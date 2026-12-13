@@ -77,7 +77,7 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 	if err != nil {
 		return err
 	}
-	netbios, err := NetBIOS(host)
+	netbios, err := netbiosOf(host)
 	if err != nil {
 		return err
 	}
@@ -200,15 +200,15 @@ func verify(hive *extentFile, targets []target) error {
 	for _, t := range targets {
 		k, err := h.Key(t.key)
 		if err != nil {
-			return fmt.Errorf("%w: %s: %v", ErrVerify, t.key, err)
+			return fmt.Errorf("%w: %s: %w", ErrVerify, t.key, err)
 		}
 		v, err := k.Value(t.value)
 		if err != nil {
-			return fmt.Errorf("%w: %s\\%s: %v", ErrVerify, t.key, t.value, err)
+			return fmt.Errorf("%w: %s\\%s: %w", ErrVerify, t.key, t.value, err)
 		}
 		got, err := v.String()
 		if err != nil {
-			return fmt.Errorf("%w: %s\\%s: %v", ErrVerify, t.key, t.value, err)
+			return fmt.Errorf("%w: %s\\%s is not a string: %w", ErrVerify, t.key, t.value, err)
 		}
 		if got != t.want {
 			return fmt.Errorf("%w: %s\\%s is %q, want %q", ErrVerify, t.key, t.value, got, t.want)
@@ -256,9 +256,13 @@ func locateHive(dev readWriterAt, size int64) (*extentFile, error) {
 // that is and cannot be edited.
 var errAbsent = errors.New("not a Windows volume")
 
+// openVolume opens a partition as NTFS, read-only; a variable so that a test
+// can hand the editor a driver that cannot map extents or fails half way.
+var openVolume = ntfs.OpenReader
+
 func hiveOf(dev readWriterAt, size int64, p gpt.Partition) (*extentFile, error) {
 	// read-only: the NTFS driver never sees the writer
-	fs, err := ntfs.OpenReader(io.NewSectionReader(dev, p.StartOffset, p.Length), p.Length)
+	fs, err := openVolume(io.NewSectionReader(dev, p.StartOffset, p.Length), p.Length)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errAbsent, err)
 	}
