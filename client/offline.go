@@ -131,8 +131,9 @@ func (o *OpenstackClient) CreateServerFromOfflineEditedVolume(ctx context.Contex
 	reapErr := o.ReapOfflineVolumes(ctx, spec.ProviderServerID)
 
 	volID, err := o.prepareOfflineVolume(ctx, spec)
+	err = withReapError(err, reapErr)
 	if err != nil {
-		return ServerWithExt{}, errors.Join(err, reapErr)
+		return ServerWithExt{}, err
 	}
 	createOpts.ImageRef = ""
 	createOpts.BlockDevice = []servers.BlockDevice{{
@@ -203,6 +204,15 @@ func (o *OpenstackClient) ReapOfflineVolumes(ctx context.Context, hostServerID s
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// withReapError returns nil when err is nil (a reap failure never blocks a
+// create) and otherwise joins the reap failure to err.
+func withReapError(err, reapErr error) error {
+	if err == nil {
+		return nil
+	}
+	return errors.Join(err, reapErr)
 }
 
 func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec OfflineSpec) (volID string, err error) {
