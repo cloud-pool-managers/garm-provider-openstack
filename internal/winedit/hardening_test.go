@@ -298,6 +298,12 @@ func TestDeadlineDuringTheWritePhaseNeverLeavesAHalfWrite(t *testing.T) {
 		} else if got == all && err != nil {
 			sawWrite = true
 		}
+		if err == nil && c.calls > n {
+			t.Fatalf("n=%d: the edit succeeded after it saw the cancellation", n)
+		}
+		if n == 0 && (!errors.Is(err, context.Canceled) || c.calls != 1 || e.md.reads != 0) {
+			t.Fatalf("a cancelled context must stop the edit at once: err=%v, %d checks, %d reads", err, c.calls, e.md.reads)
+		}
 		if err == nil {
 			break
 		}
