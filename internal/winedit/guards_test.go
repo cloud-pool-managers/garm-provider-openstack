@@ -70,6 +70,11 @@ func TestEachNameRefusalKeepsItsCause(t *testing.T) {
 	if got, err := NetBIOS("0123456789-abcdef"); err != nil || got != "23456789-ABCDEF" {
 		t.Fatal(got, err)
 	}
+	for bad, want := range map[string]string{"a.b": "letters, digits and hyphens", "-x": "hyphen", "": "empty"} {
+		if _, err := NetBIOS(bad); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("NetBIOS(%q): %v, want %q", bad, err, want)
+		}
+	}
 }
 
 func TestCancelledContextReadsNothing(t *testing.T) {
@@ -161,6 +166,21 @@ func TestPlanRefusesAHiveItCannotWalk(t *testing.T) {
 	e.mustFailWith(t, "runner-1", "control sets")
 	if len(e.md.writes) != 0 {
 		t.Fatal("wrote")
+	}
+}
+
+func TestPlanRootFailure(t *testing.T) {
+	e := newEnv(t, bothSets, 63, false)
+	d := &disk{img: e.md.b, volStart: e.d.volStart, vol: e.d.vol}
+	b := d.hiveBytes()
+	h, err := regf.Open(memFile(b), int64(len(b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := int(binary.LittleEndian.Uint32(b[0x24:]))
+	copy(b[0x1000+root+4:], "xx") // after Open: the root key is no key node any more
+	if _, err := plan(h, "runner-1", "RUNNER-1"); err == nil || !strings.Contains(err.Error(), "hive root") {
+		t.Fatalf("got %v", err)
 	}
 }
 
