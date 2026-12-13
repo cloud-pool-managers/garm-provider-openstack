@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"testing"
 
 	"github.com/cloudbase/garm-provider-common/params"
@@ -43,6 +44,12 @@ func offlineProvider(t *testing.T, cfg config.Config) (*openstackProvider, param
 	t.Helper()
 	fakeServer := testhelper.SetupHTTP()
 	t.Cleanup(fakeServer.Teardown)
+
+	// The create takes per-volume locks in a private directory first.
+	oldLockDir := client.OfflineLockDir
+	client.OfflineLockDir = t.TempDir()
+	t.Cleanup(func() { client.OfflineLockDir = oldLockDir })
+	require.NoError(t, os.Chmod(client.OfflineLockDir, 0o700))
 
 	cfg.Cloud = "mycloud"
 	cfg.Credentials = config.Credentials{Clouds: "../testdata/clouds.yaml"}

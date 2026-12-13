@@ -16,6 +16,9 @@ package client
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -70,39 +73,61 @@ func TestOfflineVolumeIsTaggedForTheReaper(t *testing.T) {
 	assert.Equal(t, "pool-1", f.meta["garm-pool-id"])
 }
 
+const oldStamp = "2020-01-01T00:00:00Z"
+
+// staleVolume makes the fake hold an old, in-use volume attached to server.
 func staleVolume(f *fakeCloud, runner, server string, tagged bool) {
 	f.exists, f.status, f.attached = true, "in-use", server
 	f.meta = map[string]string{}
 	if tagged {
 		f.meta[OfflineMetadataKey] = runner
+		f.meta[OfflineCreatedKey] = oldStamp
 	}
 }
 
+// leftover makes the fake hold an old tagged volume in the given state, not attached.
+func leftover(f *fakeCloud, status string) {
+	staleVolume(f, "garm-old", "", true)
+	f.status = status
+}
+
 func TestReapOfflineVolumes(t *testing.T) {
+	young := time.Now().UTC().Format(time.RFC3339)
 	cases := []struct {
-		name      string
-		setup     func(*fakeCloud)
-		inFlight  string
-		host      string
-		wantReap  bool
-		wantError string
+		name       string
+		setup      func(*fakeCloud)
+		lock       bool // another holder owns the volume's lock
+		host       string
+		wantReap   bool
+		wantDetach bool
+		wantError  string
 	}{
-		{"leftover tagged volume on this host", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true) }, "", offProvID, true, ""},
-		{"tagged but attached to another server", func(f *fakeCloud) { staleVolume(f, "garm-old", "other-server", true) }, "", offProvID, false, ""},
-		{"attached to this host but not tagged", func(f *fakeCloud) { staleVolume(f, "", offProvID, false) }, "", offProvID, false, ""},
-		{"tagged volume of a runner in flight", func(f *fakeCloud) { staleVolume(f, "garm-busy", offProvID, true) }, "garm-busy", offProvID, false, ""},
-		{"no host id", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true) }, "", "", false, "empty host server id"},
-		{"listing fails", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.failList = true }, "", offProvID, false, "failed to list volumes"},
-		{"listing unreadable", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.badList = true }, "", offProvID, false, "unmarshal"},
+		{"leftover tagged volume on this host", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true) }, false, offProvID, true, true, ""},
+		{"tagged but attached to another server", func(f *fakeCloud) { staleVolume(f, "garm-old", "other-server", true) }, false, offProvID, false, false, ""},
+		{"attached to this host but not tagged", func(f *fakeCloud) { staleVolume(f, "", offProvID, false) }, false, offProvID, false, false, ""},
+		{"tagged volume whose lock another process holds", func(f *fakeCloud) { staleVolume(f, "garm-busy", offProvID, true) }, true, offProvID, false, false, ""},
+		{"lost reply: tagged available volume", func(f *fakeCloud) { leftover(f, "available") }, false, offProvID, true, false, ""},
+		{"lost reply: tagged volume in error", func(f *fakeCloud) { leftover(f, "error") }, false, offProvID, true, false, ""},
+		{"tagged available volume whose lock is held", func(f *fakeCloud) { leftover(f, "available") }, true, offProvID, false, false, ""},
+		{"tagged volume still being created", func(f *fakeCloud) { leftover(f, "creating") }, false, offProvID, false, false, ""},
+		{"tagged volume being deleted", func(f *fakeCloud) { leftover(f, "deleting") }, false, offProvID, false, false, ""},
+		{"untagged available volume", func(f *fakeCloud) { leftover(f, "available"); f.meta = map[string]string{} }, false, offProvID, false, false, ""},
+		{"younger than the age floor", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineCreatedKey] = young }, false, offProvID, false, false, ""},
+		{"no creation time", func(f *fakeCloud) { leftover(f, "available"); delete(f.meta, OfflineCreatedKey) }, false, offProvID, false, false, ""},
+		{"unreadable creation time", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineCreatedKey] = "yesterday" }, false, offProvID, false, false, ""},
+		{"no host id", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true) }, false, "", false, false, "empty host server id"},
+		{"listing fails", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.failList = true }, false, offProvID, false, false, "failed to list volumes"},
+		{"listing unreadable", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.badList = true }, false, offProvID, false, false, "unmarshal"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &fakeCloud{}
 			cli := setupOfflineCloud(t, f)
 			tc.setup(f)
-			if tc.inFlight != "" {
-				offlineInFlight.Store(tc.inFlight, struct{}{})
-				defer offlineInFlight.Delete(tc.inFlight)
+			if tc.lock {
+				lk, err := lockVolume(OfflineLockDir, offVolID)
+				require.NoError(t, err)
+				defer lk.Release()
 			}
 
 			err := cli.ReapOfflineVolumes(context.Background(), tc.host)
@@ -112,15 +137,109 @@ func TestReapOfflineVolumes(t *testing.T) {
 				require.NoError(t, err)
 			}
 			if tc.wantReap {
-				assert.GreaterOrEqual(t, f.index("detach"), 0, "%v", f.log())
 				assert.GreaterOrEqual(t, f.index("delete-volume"), 0, "%v", f.log())
 				assert.False(t, f.exists)
+				assert.NoFileExists(t, filepath.Join(OfflineLockDir, offVolID+".lock"), "the lock file must be removed after a reap")
 			} else {
 				assert.Equal(t, -1, f.index("delete-volume"), "volume must be left alone: %v", f.log())
-				assert.Equal(t, -1, f.index("detach"), "%v", f.log())
 			}
+			assert.Equal(t, tc.wantDetach, f.index("detach") >= 0, "%v", f.log())
 		})
 	}
+}
+
+// The reaper lists every state: filtering by status would miss the volume of
+// a create whose reply was lost.
+func TestReapListsEveryState(t *testing.T) {
+	f := &fakeCloud{}
+	cli := setupOfflineCloud(t, f)
+	require.NoError(t, cli.ReapOfflineVolumes(context.Background(), offProvID))
+	require.Len(t, f.listQueries, 1)
+	assert.NotContains(t, f.listQueries[0], "status")
+}
+
+// One call spends a bounded effort on leftovers.
+func TestReapIsCappedPerCall(t *testing.T) {
+	f := &fakeCloud{extraLeftovers: maxReapPerCall + 3}
+	cli := setupOfflineCloud(t, f)
+	require.NoError(t, cli.ReapOfflineVolumes(context.Background(), offProvID))
+	n := 0
+	for _, e := range f.log() {
+		if e == "delete-volume" {
+			n++
+		}
+	}
+	assert.Equal(t, maxReapPerCall, n, "%v", f.log())
+}
+
+// A reap failure is logged even when the create succeeds.
+func TestReapFailureIsLoggedWhenCreateSucceeds(t *testing.T) {
+	f := &fakeCloud{failList: true}
+	cli := setupOfflineCloud(t, f)
+	spec, _, _ := offlineFixture(f)
+	var logged []string
+	old := offlineLog
+	offlineLog = func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+	defer func() { offlineLog = old }()
+
+	_, err := cli.CreateServerFromOfflineEditedVolume(context.Background(), servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, spec)
+	require.NoError(t, err)
+	require.Len(t, logged, 1)
+	assert.Contains(t, logged[0], "failed to list volumes")
+}
+
+// A create whose lock directory is unusable fails before it touches the cloud.
+func TestCreateRefusesAnUnusableLockDir(t *testing.T) {
+	f := &fakeCloud{}
+	cli := setupOfflineCloud(t, f)
+	spec, _, _ := offlineFixture(f)
+	OfflineLockDir = filepath.Join(t.TempDir(), "no", "parent")
+
+	_, err := cli.CreateServerFromOfflineEditedVolume(context.Background(), servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, spec)
+	require.ErrorContains(t, err, "RuntimeDirectory=garm-offline")
+	assert.Empty(t, f.log(), "nothing may be created")
+}
+
+// The lock is held from the volume's creation to the hand-off to Nova, and
+// released (file removed) afterwards, on success and on failure.
+func TestCreateHoldsTheLockUntilHandOff(t *testing.T) {
+	for _, failServer := range []bool{false, true} {
+		f := &fakeCloud{failServer: failServer}
+		cli := setupOfflineCloud(t, f)
+		spec, ed, _ := offlineFixture(f)
+		var heldDuringEdit bool
+		spec.Editor = lockProbe{inner: ed, held: &heldDuringEdit}
+
+		_, err := cli.CreateServerFromOfflineEditedVolume(context.Background(), servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, spec)
+		assert.Equal(t, failServer, err != nil)
+		assert.True(t, heldDuringEdit, "the lock must be held while the volume is edited")
+		assert.NoFileExists(t, filepath.Join(OfflineLockDir, offVolID+".lock"), "the lock must be released after the create (failServer=%v)", failServer)
+	}
+}
+
+type lockProbe struct {
+	inner Editor
+	held  *bool
+}
+
+func (p lockProbe) Edit(ctx context.Context, dev ReadWriterAt, size int64, name string) error {
+	_, err := lockVolume(OfflineLockDir, offVolID)
+	*p.held = errors.Is(err, ErrVolumeLocked)
+	return p.inner.Edit(ctx, dev, size, name)
+}
+
+func TestVolumeIsStampedWithItsCreationTime(t *testing.T) {
+	f := &fakeCloud{}
+	cli := setupOfflineCloud(t, f)
+	spec, _, _ := offlineFixture(f)
+	spec.Metadata[OfflineCreatedKey] = oldStamp // a user property must not backdate it
+
+	before := time.Now().Add(-time.Second)
+	_, err := cli.CreateServerFromOfflineEditedVolume(context.Background(), servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, spec)
+	require.NoError(t, err)
+	got, perr := time.Parse(time.RFC3339, f.meta[OfflineCreatedKey])
+	require.NoError(t, perr)
+	assert.True(t, got.After(before), "%v", got)
 }
 
 // A leftover volume is reaped before the new one is created, and a listing

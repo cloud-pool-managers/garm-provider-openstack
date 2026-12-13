@@ -68,6 +68,8 @@ type fakeCloud struct {
 	failList         bool              // GET /volumes/detail answers 500
 	badList          bool              // GET /volumes/detail answers 200 with an unreadable body
 	failServerDelete bool              // server deletion answers 500
+	listQueries      []string          // raw query of every GET /volumes/detail
+	extraLeftovers   int               // additional old tagged available volumes in the listing
 }
 
 func (f *fakeCloud) add(e string) {
@@ -95,6 +97,12 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 	t.Helper()
 	statusPollInterval = time.Millisecond
 	t.Cleanup(func() { statusPollInterval = 5 * time.Second })
+	lockDir := OfflineLockDir
+	OfflineLockDir = t.TempDir()
+	if err := os.Chmod(OfflineLockDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { OfflineLockDir = lockDir })
 	fs := testhelper.SetupHTTP()
 	t.Cleanup(fs.Teardown)
 	if f.srvStatus == "" {
@@ -143,12 +151,20 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 			json200(w, http.StatusOK, `{"volumes":"not-a-list"}`)
 			return
 		}
-		if !f.exists || f.status != "in-use" || r.URL.Query().Get("status") != "in-use" {
-			json200(w, http.StatusOK, `{"volumes":[]}`)
-			return
+		f.listQueries = append(f.listQueries, r.URL.RawQuery)
+		var entries []string
+		for i := 0; i < f.extraLeftovers; i++ {
+			entries = append(entries, fmt.Sprintf(`{"id":"%08d-2222-3333-4444-555555555555","status":"available","size":2,"metadata":{%q:"old",%q:"2020-01-01T00:00:00Z"},"attachments":[]}`, i+1, OfflineMetadataKey, OfflineCreatedKey))
 		}
-		meta, _ := json.Marshal(f.meta)
-		json200(w, http.StatusOK, fmt.Sprintf(`{"volumes":[{"id":%q,"status":"in-use","size":2,"metadata":%s,"attachments":[{"server_id":%q}]}]}`, offVolID, meta, f.attached))
+		if f.exists {
+			meta, _ := json.Marshal(f.meta)
+			att := "[]"
+			if f.attached != "" {
+				att = fmt.Sprintf(`[{"server_id":%q}]`, f.attached)
+			}
+			entries = append(entries, fmt.Sprintf(`{"id":%q,"status":%q,"size":2,"metadata":%s,"attachments":%s}`, offVolID, f.status, meta, att))
+		}
+		json200(w, http.StatusOK, `{"volumes":[`+strings.Join(entries, ",")+`]}`)
 	})
 	fs.Mux.HandleFunc("GET /volumes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()

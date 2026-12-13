@@ -28,7 +28,8 @@ func TestGoldenWithExclusions(t *testing.T) {
 		t.Fatalf("generated rule differs from %s:\n--- got ---\n%s\n--- want ---\n%s", goldenPath, got, want)
 	}
 	// The duplicate is written once and the list is sorted.
-	if !strings.Contains(got, `ENV{ID_SERIAL_SHORT}=="0a1b2c3d-1111-2222-3|HOSTROOT0001", GOTO="garm_disks_end"`) {
+	if !strings.Contains(got, `ATTRS{serial}=="0a1b2c3d-1111-2222-3|HOSTROOT0001", GOTO="garm_disks_end"`) ||
+		!strings.Contains(got, `ENV{ID_SERIAL_SHORT}=="0a1b2c3d-1111-2222-3|HOSTROOT0001", GOTO="garm_disks_end"`) {
 		t.Fatalf("exclusion line missing or not deduplicated and sorted:\n%s", got)
 	}
 }
@@ -38,11 +39,80 @@ func TestNoExclusionsHasNoExclusionLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(got, "GOTO=\"garm_disks_end\"\n\nKERNEL") && strings.Count(got, "ID_SERIAL_SHORT") != 2 {
-		t.Fatalf("an empty list must write no exclusion line:\n%s", got)
+	for _, line := range strings.Split(got, "\n") {
+		if !strings.HasPrefix(line, "#") && strings.Contains(line, "GOTO=\"garm_disks_end\"") && !strings.HasPrefix(line, "ACTION") && !strings.HasPrefix(line, "SUBSYSTEM") && !strings.HasPrefix(line, "ENV{DEVTYPE}") {
+			t.Fatalf("an empty list must write no exclusion line: %s", line)
+		}
 	}
-	if n := strings.Count(got, "ID_SERIAL_SHORT"); n != 2 {
-		t.Fatalf("want 2 mentions of ID_SERIAL_SHORT (the two grants), got %d:\n%s", n, got)
+}
+
+// ruleLines returns the non-comment lines of a generated rule.
+func ruleLines(t *testing.T, serials []string) []string {
+	t.Helper()
+	got, err := Generate(serials)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, l := range strings.Split(got, "\n") {
+		if l != "" && !strings.HasPrefix(l, "#") {
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// TestVirtioBlkUsesTheKernelSerialAttribute: udev never sets ID_SERIAL_SHORT
+// for a vd* disk (systemd v257 60-persistent-storage.rules.in:58 sets only
+// ID_SERIAL), so a vd* line keyed on it would never match.
+func TestVirtioBlkUsesTheKernelSerialAttribute(t *testing.T) {
+	for _, l := range ruleLines(t, hostSerials) {
+		if !strings.Contains(l, `KERNEL=="vd`) {
+			continue
+		}
+		if strings.Contains(l, "ID_SERIAL") {
+			t.Errorf("a vd* line must not use an ENV serial key: %s", l)
+		}
+		if !strings.Contains(l, "ATTRS{serial}==") {
+			t.Errorf("a vd* line must match ATTRS{serial}: %s", l)
+		}
+	}
+}
+
+// TestScsiKeepsIDSerialShort: scsi_id --export (line 75) sets it for sd*.
+func TestScsiKeepsIDSerialShort(t *testing.T) {
+	n := 0
+	for _, l := range ruleLines(t, hostSerials) {
+		if strings.Contains(l, `KERNEL=="sd`) {
+			n++
+			if !strings.Contains(l, "ENV{ID_SERIAL_SHORT}==") || strings.Contains(l, "ATTRS{serial}") {
+				t.Errorf("an sd* grant must match ENV{ID_SERIAL_SHORT}: %s", l)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("want 1 sd* grant, got %d", n)
+	}
+}
+
+// TestExclusionCoversBothBuses: a host disk is excluded by the key its bus
+// provides, so an excluded vd* disk is no longer granted.
+func TestExclusionCoversBothBuses(t *testing.T) {
+	lines := ruleLines(t, hostSerials)
+	var vd, sd bool
+	for _, l := range lines {
+		if !strings.HasSuffix(l, `GOTO="garm_disks_end"`) {
+			continue
+		}
+		if l == `KERNEL=="vd*", ATTRS{serial}=="0a1b2c3d-1111-2222-3|HOSTROOT0001", GOTO="garm_disks_end"` {
+			vd = true
+		}
+		if l == `ENV{ID_SERIAL_SHORT}=="0a1b2c3d-1111-2222-3|HOSTROOT0001", GOTO="garm_disks_end"` {
+			sd = true
+		}
+	}
+	if !vd || !sd {
+		t.Fatalf("exclusion missing for vd=%v sd=%v:\n%v", !vd, !sd, lines)
 	}
 }
 
@@ -149,6 +219,17 @@ func TestRun(t *testing.T) {
 	errb.Reset()
 	if code := run([]string{"-serials-file", bad}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "bad\\\"serial") {
 		t.Fatalf("bad serial: exit %d, %q", code, errb.String())
+	}
+	empty := filepath.Join(dir, "empty.txt")
+	_ = os.WriteFile(empty, []byte("\n\n"), 0o600)
+	errb.Reset()
+	out.Reset()
+	if code := run([]string{"-serials-file", empty}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "lists no disk") || out.Len() != 0 {
+		t.Fatalf("empty serials file: exit %d, %q", code, errb.String())
+	}
+	errb.Reset()
+	if code := run([]string{"-serials-file", empty, "-allow-empty"}, &out, &errb); code != 0 || out.Len() == 0 {
+		t.Fatalf("-allow-empty: exit %d, %q", code, errb.String())
 	}
 	errb.Reset()
 	if code := run([]string{"-nope"}, &out, &errb); code != 2 || !strings.Contains(errb.String(), "not defined") || strings.Contains(errb.String(), "is required") {

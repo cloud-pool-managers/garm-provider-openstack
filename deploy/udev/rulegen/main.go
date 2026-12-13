@@ -59,15 +59,24 @@ func Generate(excluded []string) (string, error) {
 #   - a virtio-blk disk (vd*) or a QEMU SCSI disk;
 #   - a serial shaped like a Cinder volume serial (first 20 characters of a UUID);
 #   - the serial is not one of the disks present when this file was generated.
+#
+# The serial is read from the key each bus really provides. udev never sets
+# ID_SERIAL_SHORT for a virtio-blk disk: systemd v257 rules.d/60-persistent-storage.rules.in
+# line 58 sets only ID_SERIAL for "vd*", from ATTRS{serial}, which is the kernel's
+# sysfs attribute (Linux v6.12 drivers/block/virtio_blk.c: serial_show line 895,
+# DEVICE_ATTR_RO(serial) line 915). So vd* matches ATTRS{serial}. A SCSI disk
+# (sd*) gets ID_SERIAL_SHORT from scsi_id --export (same file, line 75), so sd*
+# keeps ENV{ID_SERIAL_SHORT}.
 ACTION=="remove", GOTO="garm_disks_end"
 SUBSYSTEM!="block", GOTO="garm_disks_end"
 ENV{DEVTYPE}!="disk", GOTO="garm_disks_end"
 `)
 	if len(list) > 0 {
 		b.WriteString("\n# Disks present at install time (host root, data, LVM, ZFS, md ...): never granted.\n")
+		fmt.Fprintf(&b, "KERNEL==\"vd*\", ATTRS{serial}==%q, GOTO=\"garm_disks_end\"\n", strings.Join(list, "|"))
 		fmt.Fprintf(&b, "ENV{ID_SERIAL_SHORT}==%q, GOTO=\"garm_disks_end\"\n", strings.Join(list, "|"))
 	}
-	fmt.Fprintf(&b, "\nKERNEL==\"vd[a-z]*\", ENV{ID_SERIAL_SHORT}==%q, GROUP=\"garm-disks\", MODE=\"0660\"\n", serialPattern)
+	fmt.Fprintf(&b, "\nKERNEL==\"vd[a-z]*\", ATTRS{serial}==%q, GROUP=\"garm-disks\", MODE=\"0660\"\n", serialPattern)
 	fmt.Fprintf(&b, "KERNEL==\"sd[a-z]*\", SUBSYSTEMS==\"scsi\", ATTRS{vendor}==\"QEMU*\", ENV{ID_SERIAL_SHORT}==%q, GROUP=\"garm-disks\", MODE=\"0660\"\n", serialPattern)
 	b.WriteString("\nLABEL=\"garm_disks_end\"\n")
 	return b.String(), nil
@@ -91,6 +100,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	serials := fs.String("serials-file", "", "file with the serials of the disks present now, one per line (required)")
 	out := fs.String("o", "", "write the rule to this file instead of stdout")
+	allowEmpty := fs.Bool("allow-empty", false, "accept an empty serials file (a host with no disk at all is almost always a failed lsblk)")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -107,6 +117,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	list, err := ReadSerials(f)
 	if err != nil {
 		fmt.Fprintln(stderr, "rulegen:", err)
+		return 1
+	}
+	if len(list) == 0 && !*allowEmpty {
+		fmt.Fprintln(stderr, "rulegen: the serials file lists no disk: the host always has at least one, so lsblk probably failed; pass -allow-empty to generate a rule with no exclusion")
 		return 1
 	}
 	text, err := Generate(list)

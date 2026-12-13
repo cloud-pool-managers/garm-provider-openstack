@@ -19,9 +19,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -122,14 +122,23 @@ func (o *OpenstackClient) CreateServerFromOfflineEditedVolume(ctx context.Contex
 	if err := spec.validate(); err != nil {
 		return ServerWithExt{}, err
 	}
+	// Fail before anything exists in the cloud when the lock directory is unusable.
+	if err := prepareLockDir(OfflineLockDir); err != nil {
+		return ServerWithExt{}, err
+	}
 	// A volume left behind by a killed process or a lost reply is found by its
-	// metadata and removed first. A failure to do so is reported only if the
-	// create itself fails: it must not stop a runner from being created.
-	offlineInFlight.Store(spec.RunnerName, struct{}{})
-	defer offlineInFlight.Delete(spec.RunnerName)
-	reapErr := o.ReapOfflineVolumes(ctx, spec.ProviderServerID)
+	// metadata and removed first. A failure to do so never stops a runner from
+	// being created: it is logged, and joined to the error if the create fails.
+	volT, attT := spec.bounds()
+	reapErr := o.reapOfflineVolumes(ctx, spec.ProviderServerID, max(offlineAgeFloor(volT, attT), offlineAgeFloor(DefaultVolumeTimeout, DefaultAttachTimeout)))
+	if reapErr != nil {
+		offlineLog("garm-provider-openstack: reaping leftover offline volumes failed: %v", reapErr)
+	}
 
-	volID, err := o.prepareOfflineVolume(ctx, spec)
+	volID, lk, err := o.prepareOfflineVolume(ctx, spec)
+	// Held until Nova owns the volume (CreateServerFromVolume returns), or the
+	// failure cleanup below is done.
+	defer lk.Release()
 	err = withReapError(err, reapErr)
 	if err != nil {
 		return ServerWithExt{}, err
@@ -155,23 +164,48 @@ func (o *OpenstackClient) CreateServerFromOfflineEditedVolume(ctx context.Contex
 }
 
 // OfflineMetadataKey is the volume metadata key set on every volume created
-// for an offline edit; its value is the runner name.
-const OfflineMetadataKey = "garm-offline"
+// for an offline edit; its value is the runner name. OfflineCreatedKey holds
+// the creation time (RFC 3339, UTC).
+const (
+	OfflineMetadataKey = "garm-offline"
+	OfflineCreatedKey  = "garm-offline-created"
 
-// offlineInFlight holds the runner names whose offline volume this process is
-// working on now, so the reaper never touches them.
-var offlineInFlight sync.Map
+	// offlineAgeMargin is added to the sum of the bounded waits to give the age
+	// below which the reaper never touches a volume, whatever its lock says:
+	// the lock is taken only once Cinder has answered the create, so a volume
+	// just listed may belong to a create that has not locked it yet.
+	offlineAgeMargin = 5 * time.Minute
 
-// ReapOfflineVolumes detaches and deletes the volumes that are attached to
-// hostServerID, carry OfflineMetadataKey and are not being worked on by this
-// process: what a SIGKILL or a lost Cinder reply leaves. It touches no other
-// volume.
+	// maxReapPerCall bounds the work one create spends on leftovers.
+	maxReapPerCall = 5
+)
+
+// offlineLog reports a failure that must not fail the create (GARM captures
+// the stderr of the provider).
+var offlineLog = log.Printf
+
+// offlineAgeFloor is the youngest age at which a volume may be reaped: the
+// worst case of one create (volume, attach, detach, device, cleanup) plus a margin.
+func offlineAgeFloor(vol, attach time.Duration) time.Duration {
+	return vol + 2*attach + DefaultDeviceTimeout + cleanupTimeout + offlineAgeMargin
+}
+
+// ReapOfflineVolumes deletes the volumes this feature left behind: those that
+// carry OfflineMetadataKey, are older than the age floor, whose lock no
+// process holds, and are either available, in error, or in-use on
+// hostServerID. A volume in any other state, or attached to another server, is
+// never touched. At most maxReapPerCall volumes are handled per call.
 func (o *OpenstackClient) ReapOfflineVolumes(ctx context.Context, hostServerID string) error {
+	return o.reapOfflineVolumes(ctx, hostServerID, offlineAgeFloor(DefaultVolumeTimeout, DefaultAttachTimeout))
+}
+
+func (o *OpenstackClient) reapOfflineVolumes(ctx context.Context, hostServerID string, minAge time.Duration) error {
 	if hostServerID == "" {
 		return errors.New("reap offline volumes: empty host server id")
 	}
-	var stale []volumes.Volume
-	pages, err := volumes.List(o.volume, volumes.ListOpts{Status: "in-use"}).AllPages(ctx)
+	// Every state is listed: a create whose reply was lost leaves a volume that
+	// is available or in error, never attached.
+	pages, err := volumes.List(o.volume, volumes.ListOpts{}).AllPages(ctx)
 	var vols []volumes.Volume
 	if err == nil {
 		vols, err = volumes.ExtractVolumes(pages)
@@ -179,32 +213,65 @@ func (o *OpenstackClient) ReapOfflineVolumes(ctx context.Context, hostServerID s
 	if err != nil {
 		return fmt.Errorf("reap offline volumes: failed to list volumes: %w", err)
 	}
-	for _, v := range vols {
-		runner, tagged := v.Metadata[OfflineMetadataKey]
-		if !tagged {
-			continue
-		}
-		if _, busy := offlineInFlight.Load(runner); busy {
-			continue
-		}
-		for _, a := range v.Attachments {
-			if a.ServerID == hostServerID {
-				stale = append(stale, v)
-				break
-			}
-		}
-	}
+	now := time.Now()
 	var errs []error
-	for _, v := range stale {
-		if derr := o.discardVolume(ctx, v.ID, true); derr != nil {
+	handled := 0
+	for _, v := range vols {
+		if handled == maxReapPerCall {
+			break
+		}
+		attached, ok := reapable(v, hostServerID)
+		if !ok || !oldEnough(v, now, minAge) {
+			continue
+		}
+		lk, lerr := lockVolume(OfflineLockDir, v.ID)
+		if errors.Is(lerr, ErrVolumeLocked) {
+			continue // a create is working on it
+		}
+		if lerr != nil {
+			errs = append(errs, lerr)
+			continue
+		}
+		handled++
+		if derr := o.discardVolume(ctx, v.ID, attached); derr != nil {
 			errs = append(errs, derr)
 		}
+		lk.Release()
 	}
 	return errors.Join(errs...)
 }
 
+// reapable reports whether v is a tagged volume in a state the reaper may
+// remove, and whether it must be detached first.
+func reapable(v volumes.Volume, hostServerID string) (attached, ok bool) {
+	if _, tagged := v.Metadata[OfflineMetadataKey]; !tagged {
+		return false, false
+	}
+	switch {
+	case v.Status == "available" || strings.HasPrefix(v.Status, "error"):
+		return false, true
+	case v.Status == "in-use":
+		for _, a := range v.Attachments {
+			if a.ServerID == hostServerID {
+				return true, true
+			}
+		}
+	}
+	return false, false
+}
+
+// oldEnough reports whether v is older than minAge. A volume whose age cannot
+// be read is never old enough.
+func oldEnough(v volumes.Volume, now time.Time, minAge time.Duration) bool {
+	created := v.CreatedAt
+	if t, err := time.Parse(time.RFC3339, v.Metadata[OfflineCreatedKey]); err == nil {
+		created = t
+	}
+	return !created.IsZero() && now.Sub(created) >= minAge
+}
+
 // withReapError returns nil when err is nil (a reap failure never blocks a
-// create) and otherwise joins the reap failure to err.
+// create; it was logged) and otherwise joins the reap failure to err.
 func withReapError(err, reapErr error) error {
 	if err == nil {
 		return nil
@@ -212,7 +279,7 @@ func withReapError(err, reapErr error) error {
 	return errors.Join(err, reapErr)
 }
 
-func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec OfflineSpec) (volID string, err error) {
+func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec OfflineSpec) (volID string, lk *volumeLock, err error) {
 	volTimeout, attachTimeout := spec.bounds()
 	attached := false
 	defer func() {
@@ -221,6 +288,8 @@ func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec Offline
 				err = errors.Join(err, cerr)
 			}
 			volID = ""
+			lk.Release()
+			lk = nil
 		}
 	}()
 
@@ -230,6 +299,7 @@ func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec Offline
 	}
 	// Set last: a user property must not be able to hide the volume from the reaper.
 	meta[OfflineMetadataKey] = spec.RunnerName
+	meta[OfflineCreatedKey] = time.Now().UTC().Format(time.RFC3339)
 	vol, cerr := volumes.Create(ctx, o.volume, volumes.CreateOpts{
 		Name:       spec.RunnerName,
 		Size:       spec.SizeGB,
@@ -238,39 +308,44 @@ func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec Offline
 		Metadata:   meta,
 	}, nil).Extract()
 	if cerr != nil {
-		return "", fmt.Errorf("failed to create volume from snapshot: %w", cerr)
+		return "", nil, fmt.Errorf("failed to create volume from snapshot: %w", cerr)
 	}
 	volID = vol.ID
+	// From here the reaper skips the volume. The instants before this line are
+	// covered by the age floor.
+	if lk, err = lockVolume(OfflineLockDir, volID); err != nil {
+		return volID, nil, fmt.Errorf("failed to lock volume %s: %w", volID, err)
+	}
 
 	if err = o.waitVolumeStatus(ctx, volID, "available", volTimeout); err != nil {
-		return volID, fmt.Errorf("volume did not become available: %w", err)
+		return volID, lk, fmt.Errorf("volume did not become available: %w", err)
 	}
 	vol, err = volumes.Get(ctx, o.volume, volID).Extract()
 	if err != nil {
-		return volID, fmt.Errorf("failed to read volume: %w", err)
+		return volID, lk, fmt.Errorf("failed to read volume: %w", err)
 	}
 	if vol.Size <= 0 {
-		return volID, fmt.Errorf("volume %s reports size %d GiB", volID, vol.Size)
+		return volID, lk, fmt.Errorf("volume %s reports size %d GiB", volID, vol.Size)
 	}
 	size := int64(vol.Size) << 30
 
 	attached = true // from the request on: a half-done attach must be undone too
 	if err = volumeattach.Create(ctx, o.compute, spec.ProviderServerID, volumeattach.CreateOpts{VolumeID: volID}).Err; err != nil {
-		return volID, fmt.Errorf("failed to attach volume to %s: %w", spec.ProviderServerID, err)
+		return volID, lk, fmt.Errorf("failed to attach volume to %s: %w", spec.ProviderServerID, err)
 	}
 	if err = o.waitVolumeStatus(ctx, volID, "in-use", attachTimeout); err != nil {
-		return volID, fmt.Errorf("volume did not become in-use: %w", err)
+		return volID, lk, fmt.Errorf("volume did not become in-use: %w", err)
 	}
 
 	if err = o.editDevice(ctx, spec, volID, size); err != nil {
-		return volID, err
+		return volID, lk, err
 	}
 
 	if err = o.detach(ctx, spec.ProviderServerID, volID, attachTimeout); err != nil {
-		return volID, err
+		return volID, lk, err
 	}
 	attached = false
-	return volID, nil
+	return volID, lk, nil
 }
 
 func (o *OpenstackClient) editDevice(ctx context.Context, spec OfflineSpec, volID string, size int64) (err error) {

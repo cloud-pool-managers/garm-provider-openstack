@@ -11,14 +11,23 @@
 #   - a virtio-blk disk (vd*) or a QEMU SCSI disk;
 #   - a serial shaped like a Cinder volume serial (first 20 characters of a UUID);
 #   - the serial is not one of the disks present when this file was generated.
+#
+# The serial is read from the key each bus really provides. udev never sets
+# ID_SERIAL_SHORT for a virtio-blk disk: systemd v257 rules.d/60-persistent-storage.rules.in
+# line 58 sets only ID_SERIAL for "vd*", from ATTRS{serial}, which is the kernel's
+# sysfs attribute (Linux v6.12 drivers/block/virtio_blk.c: serial_show line 895,
+# DEVICE_ATTR_RO(serial) line 915). So vd* matches ATTRS{serial}. A SCSI disk
+# (sd*) gets ID_SERIAL_SHORT from scsi_id --export (same file, line 75), so sd*
+# keeps ENV{ID_SERIAL_SHORT}.
 ACTION=="remove", GOTO="garm_disks_end"
 SUBSYSTEM!="block", GOTO="garm_disks_end"
 ENV{DEVTYPE}!="disk", GOTO="garm_disks_end"
 
 # Disks present at install time (host root, data, LVM, ZFS, md ...): never granted.
+KERNEL=="vd*", ATTRS{serial}=="0a1b2c3d-1111-2222-3|HOSTROOT0001", GOTO="garm_disks_end"
 ENV{ID_SERIAL_SHORT}=="0a1b2c3d-1111-2222-3|HOSTROOT0001", GOTO="garm_disks_end"
 
-KERNEL=="vd[a-z]*", ENV{ID_SERIAL_SHORT}=="[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f]", GROUP="garm-disks", MODE="0660"
+KERNEL=="vd[a-z]*", ATTRS{serial}=="[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f]", GROUP="garm-disks", MODE="0660"
 KERNEL=="sd[a-z]*", SUBSYSTEMS=="scsi", ATTRS{vendor}=="QEMU*", ENV{ID_SERIAL_SHORT}=="[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f][0-9a-f][0-9a-f][0-9a-f]-[0-9a-f]", GROUP="garm-disks", MODE="0660"
 
 LABEL="garm_disks_end"
