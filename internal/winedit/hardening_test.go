@@ -289,7 +289,7 @@ func TestDeadlineDuringTheWritePhaseNeverLeavesAHalfWrite(t *testing.T) {
 		t.Fatal("no writes in a successful edit")
 	}
 	sawWrite := false
-	for n := 0; n < 60; n++ {
+	for n := 0; n < 5000; n++ {
 		e := newEnv(t, bothSets, 63, false)
 		c := &flipCtx{Context: context.Background(), n: n, md: e.md}
 		err := Editor{}.Edit(c, e.md, int64(len(e.md.b)), "runner-1")
