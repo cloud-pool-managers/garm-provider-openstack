@@ -163,7 +163,7 @@ func TestPlanRefusesAHiveItCannotWalk(t *testing.T) {
 	var bogus [4]byte
 	binary.LittleEndian.PutUint32(bogus[:], 0x7FFFFF00)
 	e.patchHive(t, 0x1000+root+4+0x1C, bogus[:]) // the subkey list of the root
-	e.mustFailWith(t, "runner-1", "control sets")
+	e.mustFailWith(t, "runner-1", "corrupt hive")
 	if len(e.md.writes) != 0 {
 		t.Fatal("wrote")
 	}
@@ -179,7 +179,7 @@ func TestPlanRootFailure(t *testing.T) {
 	}
 	root := int(binary.LittleEndian.Uint32(b[0x24:]))
 	copy(b[0x1000+root+4:], "xx") // after Open: the root key is no key node any more
-	if _, err := plan(h, "runner-1", "RUNNER-1"); err == nil || !strings.Contains(err.Error(), "hive root") {
+	if _, err := plan(context.Background(), h, "runner-1", "RUNNER-1"); err == nil || !strings.Contains(err.Error(), "hive root") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -239,13 +239,13 @@ func TestVerifyCausesAreWrapped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := verify(loc, []target{{`ControlSet001\Nope`, "Hostname", "x"}}); !errors.Is(err, regf.ErrKeyNotFound) {
+	if err := verify(context.Background(), loc, []target{{`ControlSet001\Nope`, "Hostname", "x"}}); !errors.Is(err, regf.ErrKeyNotFound) {
 		t.Errorf("key: %v", err)
 	}
-	if err := verify(loc, []target{{`ControlSet001\Services\Tcpip\Parameters`, "Nope", "x"}}); !errors.Is(err, regf.ErrValueNotFound) {
+	if err := verify(context.Background(), loc, []target{{`ControlSet001\Services\Tcpip\Parameters`, "Nope", "x"}}); !errors.Is(err, regf.ErrValueNotFound) {
 		t.Errorf("value: %v", err)
 	}
-	err = verify(loc, []target{{`Select`, "Current", "x"}}) // a DWORD, not a string
+	err = verify(context.Background(), loc, []target{{`Select`, "Current", "x"}}) // a DWORD, not a string
 	if !errors.Is(err, ErrVerify) || !strings.Contains(err.Error(), "not a string") {
 		t.Errorf("type: %v", err)
 	}
@@ -305,6 +305,7 @@ func (w *fsWrap) Extents(p string) ([]ntfs.Extent, error) {
 	}
 	return w.m.Extents(p)
 }
+func (w *fsWrap) SetMaxDataSize(n int64)       { w.Filesystem.(ntfs.DataLimiter).SetMaxDataSize(n) }
 func (w *fsWrap) VolumeFlags() (uint16, error) { return w.m.VolumeFlags() }
 func (w *fsWrap) Dirty() (bool, error) {
 	if w.dirtyErr != nil {
@@ -315,6 +316,20 @@ func (w *fsWrap) Dirty() (bool, error) {
 
 // plainFS hides the extent mapper of the driver.
 type plainFS struct{ filesystem.Filesystem }
+
+func (p plainFS) SetMaxDataSize(n int64) { p.Filesystem.(ntfs.DataLimiter).SetMaxDataSize(n) }
+
+// noLimitFS hides both the extent mapper and the read limit of the driver.
+type noLimitFS struct{ filesystem.Filesystem }
+
+func TestDriverWithoutReadLimitRefused(t *testing.T) {
+	withDriver(t, func(f filesystem.Filesystem) filesystem.Filesystem { return noLimitFS{f} })
+	e := newEnv(t, bothSets, 63, false)
+	e.mustFailWith(t, "runner-1", "cannot bound its reads")
+	if len(e.md.writes) != 0 {
+		t.Fatal("wrote")
+	}
+}
 
 func withDriver(t *testing.T, wrap func(filesystem.Filesystem) filesystem.Filesystem) {
 	t.Helper()

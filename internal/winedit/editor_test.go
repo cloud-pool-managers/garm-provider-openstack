@@ -374,15 +374,15 @@ func TestVerifyCatchesAMismatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = verify(loc, []target{{`ControlSet001\Services\Tcpip\Parameters`, "Hostname", "not-written"}})
+	err = verify(context.Background(), loc, []target{{`ControlSet001\Services\Tcpip\Parameters`, "Hostname", "not-written"}})
 	if !errors.Is(err, ErrVerify) {
 		t.Fatalf("got %v", err)
 	}
-	err = verify(loc, []target{{`ControlSet001\Nope`, "Hostname", "x"}})
+	err = verify(context.Background(), loc, []target{{`ControlSet001\Nope`, "Hostname", "x"}})
 	if !errors.Is(err, ErrVerify) {
 		t.Fatalf("got %v", err)
 	}
-	err = verify(loc, []target{{`ControlSet001\Services\Tcpip\Parameters`, "Nope", "x"}})
+	err = verify(context.Background(), loc, []target{{`ControlSet001\Services\Tcpip\Parameters`, "Nope", "x"}})
 	if !errors.Is(err, ErrVerify) {
 		t.Fatalf("got %v", err)
 	}
@@ -480,7 +480,7 @@ func TestMemFileEdges(t *testing.T) {
 }
 
 func FuzzNetBIOS(f *testing.F) {
-	for _, s := range []string{"", "a", "runner-pool-alpha-0001", "-x", "1234567890123456", strings.Repeat("z", 64)} {
+	for _, s := range []string{"", "a", "runner-pool-alpha-0001", "-x", "1234567890123456", strings.Repeat("z", 64), "Kunner-1", "rİnner", "\xffabc"} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -498,8 +498,84 @@ func FuzzNetBIOS(f *testing.F) {
 	})
 }
 
-// FuzzEdit mutates the image: whatever the bytes, the editor returns without
-// panicking, and a refusal leaves the device as it was.
+// inside reports whether [from,to) lies in one of the extents.
+func inside(ext [][2]int64, from, to int64) bool {
+	for _, e := range ext {
+		if from >= e[0] && to <= e[1] {
+			return true
+		}
+	}
+	return false
+}
+
+// checkEdit runs the editor on the mutated image b and asserts the contract:
+// no write outside the hive file's extents (of the pristine image, a flip
+// inside the hive does not move them), the bytes outside them are exactly as
+// they were, and a success leaves the new names readable.
+func checkEdit(t *testing.T, base *env, b []byte) {
+	t.Helper()
+	ext := base.d.hiveOffsets()
+	before := append([]byte(nil), b...)
+	md := &memDisk{b: b}
+	err := Editor{MaxHive: 1 << 20}.Edit(context.Background(), md, int64(len(b)), "runner-1")
+	for _, w := range md.writes {
+		if !inside(ext, w[0], w[1]) {
+			t.Fatalf("write [%d,%d) outside the hive extents %v (err=%v)", w[0], w[1], ext, err)
+		}
+	}
+	for i := range b {
+		if !inside(ext, int64(i), int64(i)+1) && b[i] != before[i] {
+			t.Fatalf("byte %d outside the hive changed (err=%v)", i, err)
+		}
+	}
+	if md.reads > 200000 {
+		t.Fatalf("%d device reads", md.reads)
+	}
+	if err != nil {
+		return
+	}
+	// A flip may rename a key so that it no longer matches ControlSet00N: the
+	// editor then (rightly) leaves it alone. Every set that is still there and
+	// matches must hold the new names.
+	h := (&env{d: base.d, md: md}).hive(t)
+	root, err := h.Root()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kids, err := root.Subkeys()
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := 0
+	for _, k := range kids {
+		if !controlSet.MatchString(k.Name()) {
+			continue
+		}
+		done++
+		for _, tg := range []target{
+			{k.Name() + `\Services\Tcpip\Parameters`, "Hostname", "runner-1"},
+			{k.Name() + `\Control\ComputerName\ComputerName`, "ComputerName", "RUNNER-1"},
+		} {
+			if err := verify(context.Background(), mustLocate(t, md), []target{tg}); err != nil {
+				t.Fatalf("after a successful edit: %v", err)
+			}
+		}
+	}
+	if done == 0 {
+		t.Fatal("a successful edit with no control set")
+	}
+}
+
+func mustLocate(t *testing.T, md *memDisk) *extentFile {
+	t.Helper()
+	loc, err := locateHive(md, int64(len(md.b)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loc
+}
+
+// FuzzEdit flips one byte anywhere in the image.
 func FuzzEdit(f *testing.F) {
 	base := newEnv(f, bothSets, 63, false)
 	f.Add(uint32(0), byte(0))
@@ -508,11 +584,48 @@ func FuzzEdit(f *testing.F) {
 	f.Fuzz(func(t *testing.T, pos uint32, val byte) {
 		b := append([]byte(nil), base.d.img...)
 		b[int(pos)%len(b)] ^= val
-		md := &memDisk{b: b}
-		before := append([]byte(nil), b...)
-		err := Editor{MaxHive: 1 << 20}.Edit(context.Background(), md, int64(len(b)), "runner-1")
-		if err != nil && len(md.writes) == 0 && !bytes.Equal(before, md.b) {
-			t.Fatal("a refused edit changed the device")
+		checkEdit(t, base, b)
+	})
+}
+
+// FuzzEditHive flips up to two bytes INSIDE the hive file: cells, the subkey
+// lists (lf, lh, ri, li) and the value records, where the regf walk lives.
+func FuzzEditHive(f *testing.F) {
+	base := newEnv(f, bothSets, 63, false)
+	hive := base.d.hiveBytes()
+	for _, sig := range []string{"nk", "vk", "lf", "lh", "ri", "li", "sk"} {
+		for from := 0; ; {
+			i := bytes.Index(hive[from:], []byte(sig))
+			if i < 0 {
+				break
+			}
+			f.Add(uint32(from+i), byte(0xFF), uint32(from+i+2), byte(0x01))
+			from += i + 1
+			if from > 4096*3 {
+				break
+			}
 		}
+	}
+	f.Add(uint32(0), byte(0), uint32(0), byte(0))
+	f.Fuzz(func(t *testing.T, p1 uint32, v1 byte, p2 uint32, v2 byte) {
+		b := append([]byte(nil), base.d.img...)
+		ext := base.d.hiveOffsets()
+		var at []int64
+		for _, e := range ext {
+			at = append(at, e[1]-e[0])
+		}
+		flip := func(p uint32, v byte) {
+			n := int64(p) % int64(len(hive))
+			for k, e := range ext {
+				if n < at[k] {
+					b[e[0]+n] ^= v
+					return
+				}
+				n -= at[k]
+			}
+		}
+		flip(p1, v1)
+		flip(p2, v2)
+		checkEdit(t, base, b)
 	})
 }

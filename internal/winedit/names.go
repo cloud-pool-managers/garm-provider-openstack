@@ -24,6 +24,13 @@ const (
 // one DNS label of letters, digits and hyphens, at most 63 characters, not
 // starting or ending with a hyphen.
 func Hostname(name string) (string, error) {
+	// ASCII is checked on the original bytes: lower-casing first would map
+	// U+212A (Kelvin sign) to "k" and let it through.
+	for i := 0; i < len(name); i++ {
+		if name[i] >= 0x80 {
+			return "", fmt.Errorf("the runner name %q holds a non-ASCII character, a host name takes letters, digits and hyphens only", name)
+		}
+	}
 	h := strings.ToLower(name)
 	switch {
 	case h == "":

@@ -2,6 +2,7 @@ package winedit
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -45,7 +46,37 @@ var (
 	// ErrVerify means the hive read back after the write differs from what
 	// was written.
 	ErrVerify = errors.New("the hive read back differs from what was written")
+	// ErrTooManyKeys means the hive root, or its set of ControlSet00N keys, is
+	// wider than any Windows installation: a crafted hive, refused before any
+	// write.
+	ErrTooManyKeys = errors.New("the SYSTEM hive has more keys than a Windows installation")
+	// ErrDuplicateControlSet means the root lists the same ControlSet00N name
+	// twice.
+	ErrDuplicateControlSet = errors.New("the SYSTEM hive names a ControlSet twice")
+	// ErrGeneralized means SYSTEM\Setup says Windows Setup has not finished
+	// (a sysprep-generalized image, whose specialize pass sets the computer
+	// name again at first boot): the name written here would not survive.
+	ErrGeneralized = errors.New("the Windows image is generalized or still in Setup")
 )
+
+const (
+	// MaxControlSets bounds the ControlSet00N keys a hive may hold. Windows
+	// keeps two (ControlSet001, ControlSet002) beside CurrentControlSet, which
+	// is a link and does not match.
+	MaxControlSets = 8
+	// MaxRootKeys bounds the subkeys of the hive root. A SYSTEM hive has about
+	// a dozen.
+	MaxRootKeys = 256
+	// MaxNTFSRead bounds what the NTFS driver materialises for one read. The
+	// editor only resolves four directories on the way to the hive and maps
+	// its extents; the hive itself is never read through the driver. A System32
+	// directory index is about a megabyte.
+	MaxNTFSRead = 8 << 20
+)
+
+// setupFlags are the DWORD values of SYSTEM\Setup that are zero on an
+// installed, specialized Windows and non-zero while Setup has work to do.
+var setupFlags = []string{"SystemSetupInProgress", "OOBEInProgress", "SetupType"}
 
 var controlSet = regexp.MustCompile(`(?i)^ControlSet[0-9]{3}$`)
 
@@ -108,11 +139,14 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 	if h.Dirty() {
 		return fmt.Errorf("%w; the golden image must be shut down cleanly with no .LOG1/.LOG2 left to replay", ErrDirtyHive)
 	}
-	targets, err := plan(h, host, netbios)
+	if err := notGeneralized(h); err != nil {
+		return err
+	}
+	targets, err := plan(ctx, h, host, netbios)
 	if err != nil {
 		return err
 	}
-	if err := apply(h, scratch, targets); err != nil {
+	if err := apply(ctx, h, scratch, targets); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -124,7 +158,7 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 	if err != nil {
 		return fmt.Errorf("opening the SYSTEM hive: %w", err)
 	}
-	if err := apply(onDisk, hive, targets); err != nil {
+	if err := apply(ctx, onDisk, hive, targets); err != nil {
 		return err
 	}
 	if err := hive.Sync(); err != nil {
@@ -135,12 +169,43 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 			return fmt.Errorf("flushing the disk: %w", err)
 		}
 	}
-	return verify(hive, targets)
+	return verify(ctx, hive, targets)
+}
+
+// notGeneralized refuses an image whose SYSTEM\Setup says Windows Setup has
+// work left. A missing Setup key or value is an installed Windows.
+func notGeneralized(h *regf.Hive) error {
+	k, err := h.Key("Setup")
+	if errors.Is(err, regf.ErrKeyNotFound) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading SYSTEM\\Setup: %w", err)
+	}
+	for _, name := range setupFlags {
+		v, err := k.Value(name)
+		if errors.Is(err, regf.ErrValueNotFound) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("reading SYSTEM\\Setup\\%s: %w", name, err)
+		}
+		if v.Type != regf.TypeDWord || len(v.Data) != 4 {
+			return fmt.Errorf("%w: SYSTEM\\Setup\\%s is not a DWORD", ErrGeneralized, name)
+		}
+		if n := binary.LittleEndian.Uint32(v.Data); n != 0 {
+			return fmt.Errorf("%w: SYSTEM\\Setup\\%s is %d; the golden image must be an installed, specialized Windows (do not run sysprep /generalize on it, or the specialize pass at first boot sets another computer name)", ErrGeneralized, name, n)
+		}
+	}
+	return nil
 }
 
 // plan lists every value to set: for each ControlSet00N the ComputerName and
 // the two Tcpip host names.
-func plan(h *regf.Hive, host, netbios string) ([]target, error) {
+// The number of keys is bounded and each ControlSet name is taken once, so the
+// work of the passes that follow (each value re-resolves its path from the
+// root) is bounded by the caps and not by the hive.
+func plan(ctx context.Context, h *regf.Hive, host, netbios string) ([]target, error) {
 	root, err := h.Root()
 	if err != nil {
 		return nil, fmt.Errorf("reading the hive root: %w", err)
@@ -149,11 +214,26 @@ func plan(h *regf.Hive, host, netbios string) ([]target, error) {
 	if err != nil {
 		return nil, fmt.Errorf("listing the control sets: %w", err)
 	}
+	if len(kids) > MaxRootKeys {
+		return nil, fmt.Errorf("%w: the root has %d subkeys, at most %d are accepted", ErrTooManyKeys, len(kids), MaxRootKeys)
+	}
 	var out []target
+	seen := make(map[string]bool)
 	for _, k := range kids {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		n := k.Name()
 		if !controlSet.MatchString(n) {
 			continue
+		}
+		folded := strings.ToUpper(n)
+		if seen[folded] {
+			return nil, fmt.Errorf("%w: %s", ErrDuplicateControlSet, n)
+		}
+		seen[folded] = true
+		if len(seen) > MaxControlSets {
+			return nil, fmt.Errorf("%w: more than %d ControlSet00N keys", ErrTooManyKeys, MaxControlSets)
 		}
 		out = append(out,
 			target{n + `\Control\ComputerName\ComputerName`, "ComputerName", netbios},
@@ -169,13 +249,16 @@ func plan(h *regf.Hive, host, netbios string) ([]target, error) {
 
 // apply sets every target through w, naming the golden image requirement
 // when a value is missing, dirty or too small.
-func apply(h *regf.Hive, w io.WriterAt, targets []target) error {
+func apply(ctx context.Context, h *regf.Hive, w io.WriterAt, targets []target) error {
 	for _, t := range targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		err := h.SetString(w, t.key, t.value, t.want)
 		switch {
 		case err == nil:
 		case errors.Is(err, regf.ErrNoRoom):
-			return fmt.Errorf("%w: %s\\%s cannot hold %q in place; the golden image needs a value of at least %d characters there (set it to a placeholder as long as the longest runner name, then run sysprep): %v",
+			return fmt.Errorf("%w: %s\\%s cannot hold %q in place; the golden image needs a value of at least %d characters there (set it to a placeholder as long as the longest runner name, in the image that is kept as it is: do not generalize it): %v",
 				ErrNoRoom, t.key, t.value, t.want, len(t.want), err)
 		case errors.Is(err, regf.ErrDirty):
 			return fmt.Errorf("%w: %v", ErrDirtyHive, err)
@@ -189,7 +272,7 @@ func apply(h *regf.Hive, w io.WriterAt, targets []target) error {
 }
 
 // verify re-opens the hive from the device and checks every value.
-func verify(hive *extentFile, targets []target) error {
+func verify(ctx context.Context, hive *extentFile, targets []target) error {
 	h, err := regf.Open(hive, hive.Size())
 	if err != nil {
 		return fmt.Errorf("%w: re-opening: %v", ErrVerify, err)
@@ -198,6 +281,9 @@ func verify(hive *extentFile, targets []target) error {
 		return fmt.Errorf("%w: the hive is dirty after the write", ErrVerify)
 	}
 	for _, t := range targets {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		k, err := h.Key(t.key)
 		if err != nil {
 			return fmt.Errorf("%w: %s: %w", ErrVerify, t.key, err)
@@ -267,6 +353,12 @@ func hiveOf(dev readWriterAt, size int64, p gpt.Partition) (*extentFile, error) 
 		return nil, fmt.Errorf("%w: %v", errAbsent, err)
 	}
 	defer fs.Close()
+	// the volume is untrusted: bound what one directory read may allocate
+	l, ok := fs.(ntfs.DataLimiter)
+	if !ok {
+		return nil, errors.New("the NTFS driver cannot bound its reads")
+	}
+	l.SetMaxDataSize(MaxNTFSRead)
 	if _, err := fs.Stat(HivePath); err != nil {
 		return nil, fmt.Errorf("%w: %v", errAbsent, err)
 	}
