@@ -1,6 +1,7 @@
 package winedit
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
@@ -12,6 +13,7 @@ import (
 
 	filesystem "github.com/go-filesystems/interface"
 	ntfs "github.com/go-filesystems/ntfs"
+	"github.com/go-mswin/regf"
 )
 
 // hiveWithHeader wraps the cells of b into a hive file whose root is rootOff.
@@ -292,5 +294,79 @@ func TestHostnameRefusesNonASCIILookalikes(t *testing.T) {
 		if h, err := Hostname(s); err == nil {
 			t.Errorf("Hostname(%q) = %q, want a refusal", s, h)
 		}
+	}
+}
+
+// ---- read errors are named, never swallowed ----------------------------------
+
+func TestPlanNamesAListingFailure(t *testing.T) {
+	hive := buildHive(systemTree(bothSets, 63))
+	root := int(binary.LittleEndian.Uint32(hive[0x24:]))
+	binary.LittleEndian.PutUint32(hive[0x1000+root+4+0x1C:], 0x7FFFFF00)
+	h, err := regf.Open(memFile(hive), int64(len(hive)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan(context.Background(), h, "runner-1", "RUNNER-1"); err == nil || !strings.Contains(err.Error(), "listing the control sets") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSetupValueReadFailureRefused(t *testing.T) {
+	hive := buildHive(setupTree(hval{name: "SystemSetupInProgress", typ: 4, data: dword(0)}))
+	i := bytes.Index(hive, []byte("SystemSetupInProgress"))
+	if i < 0 {
+		t.Fatal("value name not in the hive")
+	}
+	copy(hive[i-0x14:], "xx") // the vk signature
+	e := envOfHive(hive)
+	err := e.edit("runner-1")
+	if err == nil || !strings.Contains(err.Error(), "SYSTEM\\Setup\\SystemSetupInProgress") {
+		t.Fatalf("err = %v", err)
+	}
+	if len(e.md.writes) != 0 {
+		t.Fatal("wrote")
+	}
+}
+
+// flipCtx reports cancellation after n calls to Err and notes the device read
+// count at that moment.
+type flipCtx struct {
+	context.Context
+	n, calls int
+	md       *memDisk
+	readsAt  int
+}
+
+func (c *flipCtx) Err() error {
+	c.calls++
+	if c.calls > c.n {
+		if c.calls == c.n+1 {
+			c.readsAt = c.md.reads
+		}
+		return context.Canceled
+	}
+	return nil
+}
+
+func TestCancellationStopsAllIO(t *testing.T) {
+	cancelled := 0
+	for n := 0; n < 40; n++ {
+		e := newEnv(t, bothSets, 63, false)
+		c := &flipCtx{Context: context.Background(), n: n, md: e.md}
+		err := Editor{}.Edit(c, e.md, int64(len(e.md.b)), "runner-1")
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("n=%d: %v", n, err)
+		}
+		cancelled++
+		if e.md.reads != c.readsAt {
+			t.Fatalf("n=%d: %d device reads after the cancellation was seen", n, e.md.reads-c.readsAt)
+		}
+	}
+	if cancelled < 10 {
+		t.Fatalf("only %d cancellation points", cancelled)
 	}
 }
