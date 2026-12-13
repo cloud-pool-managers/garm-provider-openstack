@@ -57,6 +57,13 @@ var (
 	// (a sysprep-generalized image, whose specialize pass sets the computer
 	// name again at first boot): the name written here would not survive.
 	ErrGeneralized = errors.New("the Windows image is generalized or still in Setup")
+	// ErrMalformedHive means the hive holds a value of a type Windows never
+	// writes there: a damaged or crafted hive, not a generalized image.
+	ErrMalformedHive = errors.New("the SYSTEM hive is malformed")
+	// ErrReadLimit means a directory of the NTFS volume is larger than the
+	// editor agrees to read (Editor.MaxNTFSRead). It is a limit of the editor,
+	// not a sign of a wrong disk: raise the limit if the volume is genuine.
+	ErrReadLimit = errors.New("an NTFS read is over the editor's limit")
 )
 
 const (
@@ -85,6 +92,45 @@ var controlSet = regexp.MustCompile(`(?i)^ControlSet[0-9]{3}$`)
 type Editor struct {
 	// MaxHive bounds the hive size; 0 means DefaultMaxHive.
 	MaxHive int64
+	// MaxNTFSRead bounds what the NTFS driver materialises for one directory
+	// read; 0 means the MaxNTFSRead constant. A read over it gives ErrReadLimit.
+	MaxNTFSRead int64
+}
+
+// readGuard refuses a read once its context is done, so that a slow or hung
+// device cannot hold the walk past the deadline. Writes pass through: a write
+// phase is never cut half way (the caller drops the context before it starts).
+type readGuard struct {
+	readWriterAt
+	ctx context.Context
+	// err is the context error that cut a read: the partition and NTFS
+	// parsers above wrap read errors in their own text, so the editor reports
+	// this one instead.
+	err error
+}
+
+func (g *readGuard) ReadAt(p []byte, off int64) (int, error) {
+	if g.ctx != nil {
+		if err := g.ctx.Err(); err != nil {
+			g.err = err
+			return 0, err
+		}
+	}
+	return g.readWriterAt.ReadAt(p, off)
+}
+
+// syncGuard is a readGuard over a device that can flush: the editor flushes
+// the disk only when the device offers it.
+type syncGuard struct{ *readGuard }
+
+func (g syncGuard) Sync() error { return g.readWriterAt.(interface{ Sync() error }).Sync() }
+
+func guardReads(ctx context.Context, dev readWriterAt) (*readGuard, readWriterAt) {
+	g := &readGuard{readWriterAt: dev, ctx: ctx}
+	if _, ok := dev.(interface{ Sync() error }); ok {
+		return g, syncGuard{g}
+	}
+	return g, g
 }
 
 // target is one value to set.
@@ -119,8 +165,16 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	hive, err := locateHive(dev, size)
+	guard, dev := guardReads(ctx, dev)
+	ntfsLimit := e.MaxNTFSRead
+	if ntfsLimit <= 0 {
+		ntfsLimit = MaxNTFSRead
+	}
+	hive, err := locateHiveLimit(dev, size, ntfsLimit)
 	if err != nil {
+		if guard.err != nil {
+			return guard.err
+		}
 		return err
 	}
 	if hive.Size() > limit {
@@ -153,12 +207,14 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 		return err
 	}
 
-	// the real write, only through the extents of the hive file
+	// the real write, only through the extents of the hive file: from here on
+	// no read is cut by the context, so a deadline cannot leave a half write
+	guard.ctx = nil
 	onDisk, err := regf.Open(hive, hive.Size())
 	if err != nil {
 		return fmt.Errorf("opening the SYSTEM hive: %w", err)
 	}
-	if err := apply(ctx, onDisk, hive, targets); err != nil {
+	if err := apply(context.WithoutCancel(ctx), onDisk, hive, targets); err != nil {
 		return err
 	}
 	if err := hive.Sync(); err != nil {
@@ -191,7 +247,7 @@ func notGeneralized(h *regf.Hive) error {
 			return fmt.Errorf("reading SYSTEM\\Setup\\%s: %w", name, err)
 		}
 		if v.Type != regf.TypeDWord || len(v.Data) != 4 {
-			return fmt.Errorf("%w: SYSTEM\\Setup\\%s is not a DWORD", ErrGeneralized, name)
+			return fmt.Errorf("%w: SYSTEM\\Setup\\%s is not a DWORD", ErrMalformedHive, name)
 		}
 		if n := binary.LittleEndian.Uint32(v.Data); n != 0 {
 			return fmt.Errorf("%w: SYSTEM\\Setup\\%s is %d; the golden image must be an installed, specialized Windows (do not run sysprep /generalize on it, or the specialize pass at first boot sets another computer name)", ErrGeneralized, name, n)
@@ -307,6 +363,10 @@ func verify(ctx context.Context, hive *extentFile, targets []target) error {
 // each opened read-only as NTFS, and exactly one must hold the hive. A dirty
 // volume is refused. The result is the hive file seen through its extents.
 func locateHive(dev readWriterAt, size int64) (*extentFile, error) {
+	return locateHiveLimit(dev, size, MaxNTFSRead)
+}
+
+func locateHiveLimit(dev readWriterAt, size int64, ntfsLimit int64) (*extentFile, error) {
 	parts, err := gpt.List(dev, size)
 	if err != nil {
 		return nil, fmt.Errorf("reading the partition table: %w", err)
@@ -317,7 +377,7 @@ func locateHive(dev readWriterAt, size int64) (*extentFile, error) {
 		if p.Scheme != gpt.SchemeGPT || p.TypeGUID != BasicDataGUID {
 			continue
 		}
-		f, err := hiveOf(dev, size, p)
+		f, err := hiveOf(dev, size, p, ntfsLimit)
 		switch {
 		case err == nil && found != nil:
 			return nil, ErrAmbiguous
@@ -346,7 +406,7 @@ var errAbsent = errors.New("not a Windows volume")
 // can hand the editor a driver that cannot map extents or fails half way.
 var openVolume = ntfs.OpenReader
 
-func hiveOf(dev readWriterAt, size int64, p gpt.Partition) (*extentFile, error) {
+func hiveOf(dev readWriterAt, size int64, p gpt.Partition, ntfsLimit int64) (*extentFile, error) {
 	// read-only: the NTFS driver never sees the writer
 	fs, err := openVolume(io.NewSectionReader(dev, p.StartOffset, p.Length), p.Length)
 	if err != nil {
@@ -358,8 +418,11 @@ func hiveOf(dev readWriterAt, size int64, p gpt.Partition) (*extentFile, error) 
 	if !ok {
 		return nil, errors.New("the NTFS driver cannot bound its reads")
 	}
-	l.SetMaxDataSize(MaxNTFSRead)
+	l.SetMaxDataSize(ntfsLimit)
 	if _, err := fs.Stat(HivePath); err != nil {
+		if errors.Is(err, ntfs.ErrTooLarge) {
+			return nil, fmt.Errorf("%w (%d bytes): %v; this is a limit, not a wrong disk", ErrReadLimit, ntfsLimit, err)
+		}
 		return nil, fmt.Errorf("%w: %v", errAbsent, err)
 	}
 	m, ok := fs.(ntfs.ExtentMapper)
