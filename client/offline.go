@@ -36,6 +36,11 @@ const (
 	DefaultVolumeTimeout = 10 * time.Minute
 	DefaultAttachTimeout = 2 * time.Minute
 	DefaultDeviceTimeout = 60 * time.Second
+	// DefaultEditTimeout bounds the edit of the device: reading a SYSTEM hive
+	// of about 12 MB (256 MB at most) from an attached Cinder volume takes
+	// seconds, so five minutes passes a real hive comfortably and stops a hung
+	// or tarpitted device before it holds the volume and the lock for ever.
+	DefaultEditTimeout = 5 * time.Minute
 )
 
 // cleanupTimeout bounds the wait for a leftover volume to become deletable.
@@ -88,6 +93,15 @@ type OfflineSpec struct {
 	// Zero values keep the Default* bounds.
 	VolumeTimeout time.Duration
 	AttachTimeout time.Duration
+	// EditTimeout bounds Editor.Edit; zero means DefaultEditTimeout.
+	EditTimeout time.Duration
+}
+
+func (s *OfflineSpec) editBound() time.Duration {
+	if s.EditTimeout <= 0 {
+		return DefaultEditTimeout
+	}
+	return s.EditTimeout
 }
 
 func (s *OfflineSpec) validate() error {
@@ -371,7 +385,9 @@ func (o *OpenstackClient) editDevice(ctx context.Context, spec OfflineSpec, volI
 			err = fmt.Errorf("failed to close the device: %w", cerr)
 		}
 	}()
-	if err = spec.Editor.Edit(ctx, dev, size, spec.RunnerName); err != nil {
+	editCtx, cancel := context.WithTimeout(ctx, spec.editBound())
+	defer cancel()
+	if err = spec.Editor.Edit(editCtx, dev, size, spec.RunnerName); err != nil {
 		return fmt.Errorf("offline edit of volume %s failed: %w", volID, err)
 	}
 	if err = dev.Sync(); err != nil {

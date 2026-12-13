@@ -10,6 +10,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	filesystem "github.com/go-filesystems/interface"
 	ntfs "github.com/go-filesystems/ntfs"
@@ -200,6 +201,10 @@ func TestOversizedIndexAllocationRefused(t *testing.T) {
 	if !strings.Contains(err.Error(), "ceiling") {
 		t.Fatalf("refused for another reason: %v", err)
 	}
+	// a limit of the editor, not a wrong disk
+	if !errors.Is(err, ErrReadLimit) || errors.Is(err, ErrNoWindows) || !strings.Contains(err.Error(), "not a wrong disk") {
+		t.Fatalf("the read limit is not reported as such: %v", err)
+	}
 	if len(md.writes) != 0 {
 		t.Fatal("wrote")
 	}
@@ -226,6 +231,79 @@ func (s *limitSpy) VolumeFlags() (uint16, error) {
 	return s.Filesystem.(ntfs.ExtentMapper).VolumeFlags()
 }
 func (s *limitSpy) Dirty() (bool, error) { return s.Filesystem.(ntfs.ExtentMapper).Dirty() }
+
+func TestEditorReadBoundIsConfigurable(t *testing.T) {
+	var got int64
+	withDriver(t, func(f filesystem.Filesystem) filesystem.Filesystem { return &limitSpy{Filesystem: f, set: &got} })
+	e := newEnv(t, bothSets, 63, false)
+	if err := (Editor{MaxNTFSRead: 3 << 20}).Edit(context.Background(), e.md, int64(len(e.md.b)), "runner-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got != 3<<20 {
+		t.Fatalf("SetMaxDataSize(%d), want %d", got, 3<<20)
+	}
+}
+
+// slowDisk makes every read take a while, like a device that stalls.
+type slowDisk struct {
+	*memDisk
+	d time.Duration
+}
+
+func (s slowDisk) ReadAt(p []byte, off int64) (int, error) {
+	time.Sleep(s.d)
+	return s.memDisk.ReadAt(p, off)
+}
+
+func TestDeadlineStopsTheWalkWithNothingWritten(t *testing.T) {
+	e := newEnv(t, bothSets, 63, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := Editor{}.Edit(ctx, slowDisk{e.md, 20 * time.Millisecond}, int64(len(e.md.b)), "runner-1")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want the deadline", err)
+	}
+	if len(e.md.writes) != 0 {
+		t.Fatalf("wrote %d times after the deadline", len(e.md.writes))
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("the walk did not stop at the deadline")
+	}
+	// the same device without a deadline succeeds: the refusal was the deadline
+	e = newEnv(t, bothSets, 63, false)
+	if err := (Editor{}).Edit(context.Background(), slowDisk{e.md, time.Millisecond}, int64(len(e.md.b)), "runner-1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A deadline reached after the first write must not cut the write phase: the
+// reads of the write and verify phases are not guarded.
+func TestDeadlineDuringTheWritePhaseNeverLeavesAHalfWrite(t *testing.T) {
+	full := newEnv(t, bothSets, 63, false)
+	if err := full.edit("runner-1"); err != nil {
+		t.Fatal(err)
+	}
+	all := len(full.md.writes)
+	if all == 0 {
+		t.Fatal("no writes in a successful edit")
+	}
+	sawWrite := false
+	for n := 0; n < 60; n++ {
+		e := newEnv(t, bothSets, 63, false)
+		c := &flipCtx{Context: context.Background(), n: n, md: e.md}
+		err := Editor{}.Edit(c, e.md, int64(len(e.md.b)), "runner-1")
+		if got := len(e.md.writes); got != 0 && got != all {
+			t.Fatalf("n=%d: %d of %d writes then %v: a half write", n, got, all, err)
+		} else if got == all && err != nil {
+			sawWrite = true
+		}
+		if err == nil {
+			break
+		}
+	}
+	_ = sawWrite // a cut after the writes may or may not exist; the half-write check above is the assertion
+}
 
 func TestEditorSetsTheDriverReadBound(t *testing.T) {
 	var got int64
@@ -275,8 +353,16 @@ func TestSetupFlagsAtZeroOrAbsentAccepted(t *testing.T) {
 }
 
 func TestSetupFlagNotADwordRefused(t *testing.T) {
-	envOfTree(setupTree(hval{name: "OOBEInProgress", typ: 1, data: sz("1")})).refused(t, ErrGeneralized)
-	envOfTree(setupTree(hval{name: "OOBEInProgress", typ: 4, data: []byte{1, 0}})).refused(t, ErrGeneralized)
+	for _, v := range []hval{
+		{name: "OOBEInProgress", typ: 1, data: sz("1")},
+		{name: "OOBEInProgress", typ: 4, data: []byte{1, 0}},
+	} {
+		e := envOfTree(setupTree(v))
+		e.refused(t, ErrMalformedHive)
+		if errors.Is(e.edit("runner-1"), ErrGeneralized) {
+			t.Fatal("a malformed value is reported as a generalized image")
+		}
+	}
 }
 
 func TestNoRoomMessageDoesNotAskForSysprep(t *testing.T) {
