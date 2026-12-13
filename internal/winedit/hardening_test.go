@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"runtime"
 	"runtime/debug"
 	"strings"
@@ -288,21 +289,19 @@ func TestDeadlineDuringTheWritePhaseNeverLeavesAHalfWrite(t *testing.T) {
 	if all == 0 {
 		t.Fatal("no writes in a successful edit")
 	}
-	sawWrite := false
 	for n := 0; n < 5000; n++ {
 		e := newEnv(t, bothSets, 63, false)
 		c := &flipCtx{Context: context.Background(), n: n, md: e.md}
 		err := Editor{}.Edit(c, e.md, int64(len(e.md.b)), "runner-1")
 		if got := len(e.md.writes); got != 0 && got != all {
 			t.Fatalf("n=%d: %d of %d writes then %v: a half write", n, got, all, err)
-		} else if got == all && err != nil {
-			sawWrite = true
 		}
 		if len(e.md.writes) != 0 && c.calls > n && c.writesAt == 0 {
 			t.Fatalf("n=%d: a cancellation seen before the first write did not stop the edit", n)
 		}
-		if err == nil && c.calls > n {
-			t.Fatalf("n=%d: the edit succeeded after it saw the cancellation", n)
+		// a deadline that expires once the write is complete must not discard it
+		if len(e.md.writes) == all && err != nil {
+			t.Fatalf("n=%d: a complete write was discarded: %v", n, err)
 		}
 		if n == 0 && (!errors.Is(err, context.Canceled) || c.calls != 1 || e.md.reads != 0) {
 			t.Fatalf("a cancelled context must stop the edit at once: err=%v, %d checks, %d reads", err, c.calls, e.md.reads)
@@ -311,7 +310,51 @@ func TestDeadlineDuringTheWritePhaseNeverLeavesAHalfWrite(t *testing.T) {
 			break
 		}
 	}
-	_ = sawWrite // a cut after the writes may or may not exist; the half-write check above is the assertion
+}
+
+// tooLargeFS is a driver that finds its volume over the read bound.
+type tooLargeFS struct{ filesystem.Filesystem }
+
+func (tooLargeFS) SetMaxDataSize(int64)                 {}
+func (tooLargeFS) Stat(string) (filesystem.Stat, error) { return nil, ntfs.ErrTooLarge }
+
+// A partition over the read bound was not read and may hold the real hive, so
+// the disk is refused even when another partition yields a hive.
+func TestReadLimitPartitionRefusesEvenWhenAnotherYieldsTheHive(t *testing.T) {
+	hive := buildHive(systemTree(bothSets, 63))
+	for _, first := range []bool{true, false} {
+		v := buildNTFS(hive, false)
+		d := buildDisk(v, v.img, first)
+		md := &memDisk{b: append([]byte(nil), d.img...)}
+		limitedCall, calls := 2, 0
+		if first {
+			limitedCall = 1
+		}
+		orig := openVolume
+		t.Cleanup(func() { openVolume = orig })
+		openVolume = func(r io.ReaderAt, n int64) (filesystem.Filesystem, error) {
+			f, err := orig(r, n)
+			calls++
+			if err == nil && calls == limitedCall {
+				return tooLargeFS{f}, nil
+			}
+			return f, err
+		}
+		err := (Editor{}).Edit(context.Background(), md, int64(len(md.b)), "runner-1")
+		if !errors.Is(err, ErrReadLimit) || len(md.writes) != 0 {
+			t.Fatalf("junkFirst=%v: err = %v, writes = %d; want ErrReadLimit and no write", first, err, len(md.writes))
+		}
+		openVolume = orig
+	}
+	// every Windows candidate over the limit: refused with the typed error
+	v := buildNTFS(hive, false)
+	d := buildDisk(v, nil, false)
+	md := &memDisk{b: d.img}
+	withDriver(t, func(f filesystem.Filesystem) filesystem.Filesystem { return tooLargeFS{f} })
+	err := Editor{}.Edit(context.Background(), md, int64(len(md.b)), "runner-1")
+	if !errors.Is(err, ErrReadLimit) || errors.Is(err, ErrNoWindows) || len(md.writes) != 0 {
+		t.Fatalf("err = %v, writes = %d", err, len(md.writes))
+	}
 }
 
 func TestEditorSetsTheDriverReadBound(t *testing.T) {

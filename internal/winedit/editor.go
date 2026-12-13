@@ -8,6 +8,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/cloudbase/garm-provider-openstack/client"
 	ntfs "github.com/go-filesystems/ntfs"
@@ -79,6 +80,11 @@ const (
 	// its extents; the hive itself is never read through the driver. A System32
 	// directory index is about a megabyte.
 	MaxNTFSRead = 8 << 20
+	// VerifyTimeout bounds the re-read of the written hive, which runs under
+	// its own context once the write has begun (the edit deadline no longer
+	// applies, so a good volume is never discarded for a late deadline). The
+	// bound is checked between targets; it does not interrupt a single read.
+	VerifyTimeout = time.Minute
 )
 
 // setupFlags are the DWORD values of SYSTEM\Setup that are zero on an
@@ -225,7 +231,12 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 			return fmt.Errorf("flushing the disk: %w", err)
 		}
 	}
-	return verify(ctx, hive, targets)
+	// the volume is written: its verification must not be lost to an edit
+	// deadline that expires now, so it runs under its own bound, detached
+	// from the caller's context.
+	vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), VerifyTimeout)
+	defer cancel()
+	return verify(vctx, hive, targets)
 }
 
 // notGeneralized refuses an image whose SYSTEM\Setup says Windows Setup has
@@ -386,6 +397,8 @@ func locateHiveLimit(dev readWriterAt, size int64, ntfsLimit int64) (*extentFile
 		case errors.Is(err, errAbsent):
 			skipped = append(skipped, fmt.Sprintf("partition %d: %v", p.Index, err))
 		default:
+			// includes ErrReadLimit: a partition the editor did not read may
+			// hold the real hive, so it is refused, never skipped
 			return nil, fmt.Errorf("partition %d: %w", p.Index, err)
 		}
 	}
