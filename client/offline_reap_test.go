@@ -79,9 +79,10 @@ const oldStamp = "2020-01-01T00:00:00Z"
 func staleVolume(f *fakeCloud, runner, server string, tagged bool) {
 	f.exists, f.status, f.attached = true, "in-use", server
 	f.meta = map[string]string{}
+	// An old stamp without the tag: only the tag check can save an untagged one.
+	f.meta[OfflineCreatedKey] = oldStamp
 	if tagged {
 		f.meta[OfflineMetadataKey] = runner
-		f.meta[OfflineCreatedKey] = oldStamp
 	}
 }
 
@@ -111,7 +112,7 @@ func TestReapOfflineVolumes(t *testing.T) {
 		{"tagged available volume whose lock is held", func(f *fakeCloud) { leftover(f, "available") }, true, offProvID, false, false, ""},
 		{"tagged volume still being created", func(f *fakeCloud) { leftover(f, "creating") }, false, offProvID, false, false, ""},
 		{"tagged volume being deleted", func(f *fakeCloud) { leftover(f, "deleting") }, false, offProvID, false, false, ""},
-		{"untagged available volume", func(f *fakeCloud) { leftover(f, "available"); f.meta = map[string]string{} }, false, offProvID, false, false, ""},
+		{"untagged available volume", func(f *fakeCloud) { leftover(f, "available"); delete(f.meta, OfflineMetadataKey) }, false, offProvID, false, false, ""},
 		{"younger than the age floor", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineCreatedKey] = young }, false, offProvID, false, false, ""},
 		{"no creation time", func(f *fakeCloud) { leftover(f, "available"); delete(f.meta, OfflineCreatedKey) }, false, offProvID, false, false, ""},
 		{"unreadable creation time", func(f *fakeCloud) { leftover(f, "available"); f.meta[OfflineCreatedKey] = "yesterday" }, false, offProvID, false, false, ""},
@@ -215,6 +216,23 @@ func TestCreateHoldsTheLockUntilHandOff(t *testing.T) {
 		assert.True(t, heldDuringEdit, "the lock must be held while the volume is edited")
 		assert.NoFileExists(t, filepath.Join(OfflineLockDir, offVolID+".lock"), "the lock must be released after the create (failServer=%v)", failServer)
 	}
+}
+
+// A create that cannot take the lock of its own new volume deletes the volume
+// and does not edit it.
+func TestCreateFailsAndDiscardsWhenTheLockIsTaken(t *testing.T) {
+	f := &fakeCloud{}
+	cli := setupOfflineCloud(t, f)
+	spec, ed, _ := offlineFixture(f)
+	other, err := lockVolume(OfflineLockDir, offVolID)
+	require.NoError(t, err)
+	t.Cleanup(func() { other.Release() })
+
+	_, err = cli.CreateServerFromOfflineEditedVolume(context.Background(), servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, spec)
+	require.ErrorContains(t, err, "failed to lock volume "+offVolID)
+	assert.ErrorIs(t, err, ErrVolumeLocked)
+	assert.False(t, volumeExists(f), "the volume must be deleted")
+	assert.Empty(t, ed.gotName, "nothing may be edited")
 }
 
 type lockProbe struct {

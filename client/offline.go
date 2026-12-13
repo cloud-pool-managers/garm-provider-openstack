@@ -36,8 +36,11 @@ const (
 	DefaultVolumeTimeout = 10 * time.Minute
 	DefaultAttachTimeout = 2 * time.Minute
 	DefaultDeviceTimeout = 60 * time.Second
-	cleanupTimeout       = 5 * time.Minute
 )
+
+// cleanupTimeout bounds the wait for a leftover volume to become deletable.
+// A variable so a test can shorten it.
+var cleanupTimeout = 5 * time.Minute
 
 // Editor rewrites the runner's identity inside a not yet booted disk. dev is
 // the whole block device, size its length in bytes. It must leave the disk

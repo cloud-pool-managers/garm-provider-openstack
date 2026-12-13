@@ -40,6 +40,11 @@ type volumeLock struct {
 	path string
 }
 
+// afterLockHook runs between taking the flock and checking the file is still
+// the one named by the path. A test seam: it simulates the previous holder
+// unlinking the file in that window.
+var afterLockHook func(path string)
+
 // lockVolume takes the lock of volID without waiting. It returns
 // ErrVolumeLocked when someone else holds it.
 func lockVolume(dir, volID string) (*volumeLock, error) {
@@ -58,6 +63,9 @@ func lockVolume(dir, volID string) (*volumeLock, error) {
 		f.Close()
 		return nil, err
 	}
+	if afterLockHook != nil {
+		afterLockHook(path)
+	}
 	// The previous holder unlinks the file before it unlocks: a lock taken on
 	// an unlinked file protects nothing, so it counts as held.
 	if !sameLockFile(f, path) {
@@ -69,15 +77,9 @@ func lockVolume(dir, volID string) (*volumeLock, error) {
 
 // sameLockFile reports whether path still names the file f was opened on.
 func sameLockFile(f *os.File, path string) bool {
-	fi, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	pi, err := os.Lstat(path)
-	if err != nil {
-		return false
-	}
-	return os.SameFile(fi, pi)
+	fi, ferr := f.Stat()
+	pi, perr := os.Lstat(path)
+	return ferr == nil && perr == nil && os.SameFile(fi, pi)
 }
 
 // prepareLockDir creates dir (mode 0700) when it is absent, and refuses one
