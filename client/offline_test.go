@@ -64,6 +64,9 @@ type fakeCloud struct {
 	volSize          int         // GiB reported by Cinder; 0 means 2
 	getFail          map[int]int // 1-based GET /volumes/{id} call number -> HTTP status to answer
 	getCalls         int
+	meta             map[string]string // metadata of the volume, as created
+	failList         bool              // GET /volumes/detail answers 500
+	failServerDelete bool              // server deletion answers 500
 }
 
 func (f *fakeCloud) add(e string) {
@@ -124,8 +127,23 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 			f.status = f.failCreateStatus
 		}
 		f.events = append(f.events, "create-volume:"+req.Volume.Name+":"+req.Volume.SnapshotID+":"+req.Volume.Metadata["garm-pool-id"])
+		f.meta = req.Volume.Metadata
 		f.mu.Unlock()
 		json200(w, http.StatusAccepted, fmt.Sprintf(`{"volume":{"id":%q,"status":"creating","size":2}}`, offVolID))
+	})
+	fs.Mux.HandleFunc("GET /volumes/detail", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		if f.failList {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if !f.exists || f.status != "in-use" || r.URL.Query().Get("status") != "in-use" {
+			json200(w, http.StatusOK, `{"volumes":[]}`)
+			return
+		}
+		meta, _ := json.Marshal(f.meta)
+		json200(w, http.StatusOK, fmt.Sprintf(`{"volumes":[{"id":%q,"status":"in-use","size":2,"metadata":%s,"attachments":[{"server_id":%q}]}]}`, offVolID, meta, f.attached))
 	})
 	fs.Mux.HandleFunc("GET /volumes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -207,10 +225,18 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 	})
 	fs.Mux.HandleFunc("DELETE /servers/{sid}", func(w http.ResponseWriter, r *http.Request) {
 		f.add("delete-server")
+		if f.failServerDelete {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusNoContent)
 	})
 	fs.Mux.HandleFunc("POST /servers/{sid}/action", func(w http.ResponseWriter, r *http.Request) {
 		f.add("delete-server")
+		if f.failServerDelete {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
 	})
 

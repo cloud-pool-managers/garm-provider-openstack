@@ -21,12 +21,14 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/volumeattach"
+	"github.com/gophercloud/gophercloud/v2/pagination"
 )
 
 // Default bounds of the offline edit. Every wait is bounded; the sum is the
@@ -121,9 +123,16 @@ func (o *OpenstackClient) CreateServerFromOfflineEditedVolume(ctx context.Contex
 	if err := spec.validate(); err != nil {
 		return ServerWithExt{}, err
 	}
+	// A volume left behind by a killed process or a lost reply is found by its
+	// metadata and removed first. A failure to do so is reported only if the
+	// create itself fails: it must not stop a runner from being created.
+	offlineInFlight.Store(spec.RunnerName, struct{}{})
+	defer offlineInFlight.Delete(spec.RunnerName)
+	reapErr := o.ReapOfflineVolumes(ctx, spec.ProviderServerID)
+
 	volID, err := o.prepareOfflineVolume(ctx, spec)
 	if err != nil {
-		return ServerWithExt{}, err
+		return ServerWithExt{}, errors.Join(err, reapErr)
 	}
 	createOpts.ImageRef = ""
 	createOpts.BlockDevice = []servers.BlockDevice{{
@@ -145,6 +154,57 @@ func (o *OpenstackClient) CreateServerFromOfflineEditedVolume(ctx context.Contex
 	return srv, nil
 }
 
+// OfflineMetadataKey is the volume metadata key set on every volume created
+// for an offline edit; its value is the runner name.
+const OfflineMetadataKey = "garm-offline"
+
+// offlineInFlight holds the runner names whose offline volume this process is
+// working on now, so the reaper never touches them.
+var offlineInFlight sync.Map
+
+// ReapOfflineVolumes detaches and deletes the volumes that are attached to
+// hostServerID, carry OfflineMetadataKey and are not being worked on by this
+// process: what a SIGKILL or a lost Cinder reply leaves. It touches no other
+// volume.
+func (o *OpenstackClient) ReapOfflineVolumes(ctx context.Context, hostServerID string) error {
+	if hostServerID == "" {
+		return errors.New("reap offline volumes: empty host server id")
+	}
+	var stale []volumes.Volume
+	err := volumes.List(o.volume, volumes.ListOpts{Status: "in-use"}).EachPage(ctx, func(ctx context.Context, page pagination.Page) (bool, error) {
+		vols, err := volumes.ExtractVolumes(page)
+		if err != nil {
+			return false, err
+		}
+		for _, v := range vols {
+			runner, tagged := v.Metadata[OfflineMetadataKey]
+			if !tagged {
+				continue
+			}
+			if _, busy := offlineInFlight.Load(runner); busy {
+				continue
+			}
+			for _, a := range v.Attachments {
+				if a.ServerID == hostServerID {
+					stale = append(stale, v)
+					break
+				}
+			}
+		}
+		return true, nil
+	})
+	if err != nil {
+		return fmt.Errorf("reap offline volumes: failed to list volumes: %w", err)
+	}
+	var errs []error
+	for _, v := range stale {
+		if derr := o.discardVolume(ctx, v.ID, true); derr != nil {
+			errs = append(errs, derr)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec OfflineSpec) (volID string, err error) {
 	volTimeout, attachTimeout := spec.bounds()
 	attached := false
@@ -161,6 +221,8 @@ func (o *OpenstackClient) prepareOfflineVolume(ctx context.Context, spec Offline
 	for k, v := range spec.Metadata {
 		meta[k] = v
 	}
+	// Set last: a user property must not be able to hide the volume from the reaper.
+	meta[OfflineMetadataKey] = spec.RunnerName
 	vol, cerr := volumes.Create(ctx, o.volume, volumes.CreateOpts{
 		Name:       spec.RunnerName,
 		Size:       spec.SizeGB,
