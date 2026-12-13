@@ -58,6 +58,7 @@ type extraSpecs struct {
 	ExtraPackages      []string `json:"extra_packages,omitempty" jsonschema:"description=Extra packages to install on the VM."`
 	CreateTimeout      *int64   `json:"create_timeout_seconds,omitempty" jsonschema:"description=Seconds to wait for the server to reach ACTIVE. Default is 120. Raise it for boot from volume with large disks.,minimum=1"`
 	BootSourceSnapshot string   `json:"boot_source_snapshot_id,omitempty" jsonschema:"description=The ID (UUID) of a Cinder volume snapshot to boot from. Each runner's root volume is created from this snapshot instead of from the pool image. Requires boot_from_volume to be true."`
+	OfflineHostname    *bool    `json:"offline_hostname,omitempty" jsonschema:"description=Rename the runner offline: its root volume is created from boot_source_snapshot_id, attached to the GARM host, edited there (hostname written into the Windows registry) and only then booted. Saves the rename reboot. Requires boot_from_volume and boot_source_snapshot_id."`
 	// The Cloudconfig struct from common package
 	cloudconfig.CloudConfigSpec
 }
@@ -196,11 +197,14 @@ type machineSpec struct {
 	// BootSourceSnapshotID, when set, makes the root volume a clone of this
 	// Cinder snapshot instead of a conversion of the pool image.
 	BootSourceSnapshotID string
-	ExtraPackages        []string
-	Tools                params.RunnerApplicationDownload
-	Tags                 []string
-	Properties           map[string]string
-	BootstrapParams      params.BootstrapInstance
+	// OfflineHostname renames the runner on its root volume before the first
+	// boot; it requires BootFromVolume and BootSourceSnapshotID.
+	OfflineHostname bool
+	ExtraPackages   []string
+	Tools           params.RunnerApplicationDownload
+	Tags            []string
+	Properties      map[string]string
+	BootstrapParams params.BootstrapInstance
 }
 
 func (m *machineSpec) Validate() error {
@@ -220,6 +224,15 @@ func (m *machineSpec) Validate() error {
 		}
 		if !client.IsUUID(m.BootSourceSnapshotID) {
 			return fmt.Errorf("boot_source_snapshot_id is not a valid UUID")
+		}
+	}
+
+	if m.OfflineHostname {
+		if !m.BootFromVolume {
+			return fmt.Errorf("offline_hostname requires boot_from_volume to be true")
+		}
+		if m.BootSourceSnapshotID == "" {
+			return fmt.Errorf("offline_hostname requires boot_source_snapshot_id")
 		}
 	}
 
@@ -303,6 +316,10 @@ func (m *machineSpec) MergeExtraSpecs(spec extraSpecs) {
 
 	if spec.BootSourceSnapshot != "" {
 		m.BootSourceSnapshotID = spec.BootSourceSnapshot
+	}
+
+	if spec.OfflineHostname != nil {
+		m.OfflineHostname = *spec.OfflineHostname
 	}
 
 	if spec.CreateTimeout != nil {

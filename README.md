@@ -282,6 +282,29 @@ An example extra specs json would look like this:
 
 *NOTE*: `boot_source_snapshot_id` boots each runner from a clone of a Cinder volume snapshot instead of converting the pool image into a new volume for every runner. This is much faster for large images (for example a 23 GB Windows qcow2 that Cinder would otherwise download and convert per runner, exceeding Nova's volume creation timeout). Create a golden volume from the image once, snapshot it, and set the snapshot UUID here. It is only valid together with `"boot_from_volume": true` and must be a UUID, otherwise the spec is refused. The root volume uses `storage_backend` as its volume type. `boot_disk_size` is optional here: when it is not set (neither in the provider config nor in the extra specs) no size is sent and Nova uses the snapshot's size; when set, it must be at least the snapshot's size. GARM still requires a pool image: the provider still resolves it (existence, `allowed_image_owners`, `os_distro`/`os_version` metadata), but it is not sent to Nova as `imageRef` and no longer sources the root disk. Note that `allowed_image_owners` checks the pool image, not the snapshot, and that `os_distro`/`os_version` come from the pool image, so keep it consistent with the snapshot's content. Keep the snapshot on the same volume type as `storage_backend`. While runner volumes cloned from a snapshot exist, Ceph keeps that snapshot from being deleted; to rotate the golden image, create a new snapshot and update the pool's `boot_source_snapshot_id`, then delete the old snapshot once no runner uses it. Example: `"boot_from_volume": true, "boot_source_snapshot_id": "3f1c9a52-7b8e-4c0d-9a41-0e2d5b6c7f88"`.
 
+### Offline hostname (`offline_hostname`)
+
+*NOTE*: `"offline_hostname": true` renames a Windows runner offline, before its first boot, which removes the rename reboot. It requires `"boot_from_volume": true` and `boot_source_snapshot_id` (otherwise the spec is refused). For each runner the provider:
+
+1. creates a Cinder volume from the snapshot, named after the runner, with the pool metadata;
+2. waits for `available` and attaches it to the provider's own server (Nova), then waits for `in-use`;
+3. finds the disk under `/dev/disk/by-id` by its serial, checks its size, and calls the offline editor with the runner name;
+4. fsyncs, detaches, waits for `available`;
+5. creates the server with that volume as root (`source_type=volume`, `delete_on_termination=true`).
+
+Any failure after the volume exists detaches and deletes it. Every wait is bounded (volume 10 min, attach 2 min, device 60 s).
+
+Provider config keys (top level of the provider TOML file, not overridable by extra specs):
+
+* `provider_server_id`: the Nova UUID of the server running the provider. When unset it is read from the instance metadata (`meta_data.json`, `uuid`); when neither is available the spec is refused.
+* `metadata_url`: overrides the metadata URL (default `http://169.254.169.254/openstack/latest/meta_data.json`).
+
+Host setup: `deploy/udev/99-garm-offline-disks.rules` gives the group `garm-disks` read/write access to whole, non-mounted virtio/QEMU disks only (never the `disk` group). `task garm:udev:install GARM_SSH=... GARM_KNOWN_HOSTS=... GARM_UNIT_USER=<user of the garm unit>` creates the group, adds that user to it, installs the rule and reloads udev. `GARM_UNIT_USER` has no default: set it to the user the garm unit really runs as, and restart garm so the group membership applies. The rule uses `/usr/bin/lsblk`.
+
+Golden image prerequisites: the offline editor only overwrites existing registry values in place, so the image must already hold placeholders: `ComputerName` of 15 characters (NetBIOS), `Hostname` and `NV Hostname` of 63 characters; the cloudbase-init `SetHostNamePlugin` must be removed; the image must be shut down cleanly with Fast Startup off (a dirty NTFS volume is refused); NetBIOS over TCP/IP must be off. A value that does not fit is reported as an error naming the golden-image requirement.
+
+Runner name length: GARM names runners `<prefix>-<id>` (`runner/pool/pool.go:1101` in cloudbase/garm), the default prefix being `garm` (`params/const.go:32`) and the id the base62 form of a 9-character shortid (`util.NewID`, garm-provider-common `util/util.go:272`), at most 13 characters. With the default prefix a name is at most 18 characters; no prefix length limit was found in GARM, so a longer `runner_prefix` can exceed the 15-character NetBIOS name, which the editor truncates (uppercase, first 15) while the full lowercase name (at most 63) goes to `Hostname`.
+
 *NOTE*: The `extra_context` spec adds a map of key/value pairs that may be expected in the `runner_install_template`.
 The `runner_install_template` allows us to completely override the script that installs and starts the runner. In the example above, I have added a copy of the current template from `garm-provider-common`, with the adition of:
 

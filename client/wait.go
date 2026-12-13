@@ -19,7 +19,7 @@ import (
 	"time"
 )
 
-const statusPollInterval = 5 * time.Second
+var statusPollInterval = 5 * time.Second
 
 // waitFor leaves a full polling interval after each unsuccessful check.
 func waitFor(ctx context.Context, predicate func(context.Context) (bool, error)) error {

@@ -112,6 +112,21 @@ type Config struct {
 	//
 	// This value can be overwritten using extra_specs.
 	EnableBootDebug bool `toml:"enable_boot_debug"`
+
+	// ProviderServerID is the ID of the Nova server GARM (and so this
+	// provider) runs on. The offline_hostname extra spec attaches the runner's
+	// root volume to that server. If empty, the OpenStack metadata service
+	// (meta_data.json "uuid") is asked; if neither answers, offline_hostname is
+	// refused.
+	//
+	// This option can NOT be overwritten using extra_specs.
+	ProviderServerID string `toml:"provider_server_id"`
+
+	// MetadataURL overrides the metadata service document used to find the
+	// provider's own server ID. Defaults to the link-local OpenStack address.
+	//
+	// This option can NOT be overwritten using extra_specs.
+	MetadataURL string `toml:"metadata_url"`
 }
 
 func (c *Config) Validate() error {

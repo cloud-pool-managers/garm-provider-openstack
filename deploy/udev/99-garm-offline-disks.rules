@@ -1,0 +1,30 @@
+# Lets the garm unit open, read-write, the Cinder volumes it attaches to the GARM
+# host for the offline rename (extra spec offline_hostname). Installed by
+# `task garm:udev:install`.
+#
+# Access goes through a group of its own, garm-disks, whose only member is the
+# garm unit's user. It is NEVER the `disk` group: that one is root-equivalent
+# (raw access to every disk, including the one holding /etc/shadow).
+#
+# A device gets the group only if ALL of these hold:
+#   - it is a whole disk (not a partition);
+#   - it is a virtio-blk disk (vd*) or a virtio-scsi/QEMU disk, and carries a
+#     serial (Cinder volumes do: the serial is the volume id truncated to 20
+#     characters, and it is how the provider finds the device);
+#   - neither it nor any partition of it is mounted, so the GARM host's own
+#     root or data disk never matches.
+ACTION=="remove", GOTO="garm_disks_end"
+SUBSYSTEM!="block", GOTO="garm_disks_end"
+ENV{DEVTYPE}!="disk", GOTO="garm_disks_end"
+
+KERNEL=="vd[a-z]*", GOTO="garm_disks_check"
+KERNEL=="sd[a-z]*", SUBSYSTEMS=="scsi", ATTRS{vendor}=="QEMU*", GOTO="garm_disks_check"
+GOTO="garm_disks_end"
+
+LABEL="garm_disks_check"
+ENV{ID_SERIAL}!="?*", GOTO="garm_disks_end"
+PROGRAM=="/usr/bin/lsblk --noheadings --raw --output MOUNTPOINT $devnode", RESULT=="?*", GOTO="garm_disks_end"
+
+GROUP="garm-disks", MODE="0660"
+
+LABEL="garm_disks_end"
