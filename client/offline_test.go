@@ -97,6 +97,9 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 	t.Helper()
 	statusPollInterval = time.Millisecond
 	t.Cleanup(func() { statusPollInterval = 5 * time.Second })
+	cleanupWas := cleanupTimeout
+	cleanupTimeout = 3 * time.Second
+	t.Cleanup(func() { cleanupTimeout = cleanupWas })
 	lockDir := OfflineLockDir
 	OfflineLockDir = t.TempDir()
 	if err := os.Chmod(OfflineLockDir, 0o700); err != nil {
