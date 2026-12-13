@@ -25,6 +25,7 @@ import (
 
 	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/config"
+	"github.com/cloudbase/garm-provider-openstack/internal/winedit"
 )
 
 var _ execution.ExternalProvider = &openstackProvider{}
@@ -49,15 +50,10 @@ var addrTypeMap = map[string]params.AddressType{
 }
 
 // OfflineEditor rewrites the runner name inside the root volume before its
-// first boot (offline_hostname). It is replaced by the real Windows editor;
-// until then the extra spec is refused at run time, before any volume exists.
-var OfflineEditor client.Editor = unimplementedEditor{}
-
-type unimplementedEditor struct{}
-
-func (unimplementedEditor) Edit(context.Context, client.ReadWriterAt, int64, string) error {
-	return errors.New("offline_hostname: this build has no disk editor")
-}
+// first boot (offline_hostname): the Windows SYSTEM hive editor. Tests replace
+// it; a nil editor makes the extra spec refuse at run time, before any volume
+// exists.
+var OfflineEditor client.Editor = winedit.Editor{}
 
 func NewOpenStackProvider(ctx context.Context, configPath, controllerID string) (execution.ExternalProvider, error) {
 	conf, err := config.NewConfig(configPath)
@@ -190,7 +186,7 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 
 	var srv client.ServerWithExt
 	if spec.OfflineHostname {
-		if _, none := OfflineEditor.(unimplementedEditor); none {
+		if OfflineEditor == nil {
 			return params.ProviderInstance{}, errors.New("offline_hostname: this build has no disk editor")
 		}
 		serverID, err := client.OwnServerID(ctx, a.cfg.ProviderServerID, a.cfg.MetadataURL)

@@ -11,8 +11,6 @@ github.com/felixge/httpsnoop v1.1.0 h1:3YtUj32ZZkqZtt3sZZsClsymw/QDuVfpNhoA31zeO
 github.com/felixge/httpsnoop v1.1.0/go.mod h1:Zqxgdd+1Rkcz8euOqdr7lqgCRJztwr5hp9vDSi5UZCE=
 github.com/go-filesystems/interface v0.6.0 h1:+7nA5FHgs/B03rZ9p81bkm0+6ew9fEntTFK8L5Uu6pk=
 github.com/go-filesystems/interface v0.6.0/go.mod h1:u9v8mvapNV8djzObwCECdyd2g6JBU6HNTR4EAqxOn6U=
-github.com/go-filesystems/ntfs v0.7.1 h1:DSsxkm5ff9ZNSYnC/lMfHgIFWBMxAoNmZ4bqfXOpWSI=
-github.com/go-filesystems/ntfs v0.7.1/go.mod h1:Gq9gfRmeaRgelv+KLRwjGqTRpexWj0xlD1l3d845Bpo=
 github.com/go-filesystems/ntfs v0.7.2 h1:fRfhEb2Zwe0ICOhKfTvuGPVOdhjDk8SPoSc5jt73hIQ=
 github.com/go-filesystems/ntfs v0.7.2/go.mod h1:Gq9gfRmeaRgelv+KLRwjGqTRpexWj0xlD1l3d845Bpo=
 github.com/go-mswin/regf v0.2.0 h1:48Ale6n0nphKOPDZWPp4wJwLne8vAVJeskahFA7L5P0=
