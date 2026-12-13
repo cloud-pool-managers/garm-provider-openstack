@@ -5,6 +5,7 @@ go 1.27.4
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/cloudbase/garm-provider-common v0.1.10
+	github.com/go-filesystems/interface v0.6.0
 	github.com/go-filesystems/ntfs v0.7.2
 	github.com/go-mswin/regf v0.2.0
 	github.com/go-volumes/gpt v0.2.0
@@ -21,7 +22,6 @@ require (
 	github.com/bahlo/generic-list-go v0.2.0 // indirect
 	github.com/buger/jsonparser v1.6.1 // indirect
 	github.com/felixge/httpsnoop v1.1.0 // indirect
-	github.com/go-filesystems/interface v0.6.0 // indirect
 	github.com/go-volumes/safeio v0.1.1 // indirect
 	github.com/gofrs/uuid/v5 v5.5.1 // indirect
 	github.com/gorilla/handlers v1.5.2 // indirect
