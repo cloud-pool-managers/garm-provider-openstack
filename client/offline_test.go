@@ -66,6 +66,7 @@ type fakeCloud struct {
 	getCalls         int
 	meta             map[string]string // metadata of the volume, as created
 	failList         bool              // GET /volumes/detail answers 500
+	badList          bool              // GET /volumes/detail answers 200 with an unreadable body
 	failServerDelete bool              // server deletion answers 500
 }
 
@@ -136,6 +137,10 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 		defer f.mu.Unlock()
 		if f.failList {
 			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if f.badList {
+			json200(w, http.StatusOK, `{"volumes":"not-a-list"}`)
 			return
 		}
 		if !f.exists || f.status != "in-use" || r.URL.Query().Get("status") != "in-use" {

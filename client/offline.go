@@ -28,7 +28,6 @@ import (
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/volumeattach"
-	"github.com/gophercloud/gophercloud/v2/pagination"
 )
 
 // Default bounds of the offline edit. Every wait is bounded; the sum is the
@@ -172,30 +171,28 @@ func (o *OpenstackClient) ReapOfflineVolumes(ctx context.Context, hostServerID s
 		return errors.New("reap offline volumes: empty host server id")
 	}
 	var stale []volumes.Volume
-	err := volumes.List(o.volume, volumes.ListOpts{Status: "in-use"}).EachPage(ctx, func(ctx context.Context, page pagination.Page) (bool, error) {
-		vols, err := volumes.ExtractVolumes(page)
-		if err != nil {
-			return false, err
-		}
-		for _, v := range vols {
-			runner, tagged := v.Metadata[OfflineMetadataKey]
-			if !tagged {
-				continue
-			}
-			if _, busy := offlineInFlight.Load(runner); busy {
-				continue
-			}
-			for _, a := range v.Attachments {
-				if a.ServerID == hostServerID {
-					stale = append(stale, v)
-					break
-				}
-			}
-		}
-		return true, nil
-	})
+	pages, err := volumes.List(o.volume, volumes.ListOpts{Status: "in-use"}).AllPages(ctx)
+	var vols []volumes.Volume
+	if err == nil {
+		vols, err = volumes.ExtractVolumes(pages)
+	}
 	if err != nil {
 		return fmt.Errorf("reap offline volumes: failed to list volumes: %w", err)
+	}
+	for _, v := range vols {
+		runner, tagged := v.Metadata[OfflineMetadataKey]
+		if !tagged {
+			continue
+		}
+		if _, busy := offlineInFlight.Load(runner); busy {
+			continue
+		}
+		for _, a := range v.Attachments {
+			if a.ServerID == hostServerID {
+				stale = append(stale, v)
+				break
+			}
+		}
 	}
 	var errs []error
 	for _, v := range stale {

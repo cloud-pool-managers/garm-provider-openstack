@@ -134,8 +134,15 @@ func TestRun(t *testing.T) {
 		t.Fatalf("missing flag: exit %d, %s", code, errb.String())
 	}
 	errb.Reset()
-	if code := run([]string{"-serials-file", filepath.Join(dir, "absent")}, &out, &errb); code != 1 || errb.Len() == 0 {
+	if code := run([]string{"-serials-file", filepath.Join(dir, "absent")}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "absent") || strings.Contains(errb.String(), "invalid argument") {
 		t.Fatalf("absent file: exit %d, %q", code, errb.String())
+	}
+	long := filepath.Join(dir, "long.txt")
+	_ = os.WriteFile(long, []byte(strings.Repeat("a", 2<<20)+"\n"), 0o600)
+	errb.Reset()
+	out.Reset()
+	if code := run([]string{"-serials-file", long}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "token too long") || out.Len() != 0 {
+		t.Fatalf("unreadable serials: exit %d, %q", code, errb.String())
 	}
 	bad := filepath.Join(dir, "bad.txt")
 	_ = os.WriteFile(bad, []byte("ok-1\nbad\"serial\n"), 0o600)
@@ -144,8 +151,8 @@ func TestRun(t *testing.T) {
 		t.Fatalf("bad serial: exit %d, %q", code, errb.String())
 	}
 	errb.Reset()
-	if code := run([]string{"-nope"}, &out, &errb); code != 2 {
-		t.Fatalf("unknown flag: exit %d", code)
+	if code := run([]string{"-nope"}, &out, &errb); code != 2 || !strings.Contains(errb.String(), "not defined") || strings.Contains(errb.String(), "is required") {
+		t.Fatalf("unknown flag: exit %d, %q", code, errb.String())
 	}
 	errb.Reset()
 	if code := run([]string{"-serials-file", in, "-o", filepath.Join(dir, "no", "such", "dir")}, &out, &errb); code != 1 {

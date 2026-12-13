@@ -93,6 +93,7 @@ func TestReapOfflineVolumes(t *testing.T) {
 		{"tagged volume of a runner in flight", func(f *fakeCloud) { staleVolume(f, "garm-busy", offProvID, true) }, "garm-busy", offProvID, false, ""},
 		{"no host id", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true) }, "", "", false, "empty host server id"},
 		{"listing fails", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.failList = true }, "", offProvID, false, "failed to list volumes"},
+		{"listing unreadable", func(f *fakeCloud) { staleVolume(f, "garm-old", offProvID, true); f.badList = true }, "", offProvID, false, "unmarshal"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
