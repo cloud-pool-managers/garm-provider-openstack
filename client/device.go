@@ -56,6 +56,9 @@ func deviceNames(volumeID string) []string {
 	}
 }
 
+// seekEnd sizes an opened device; a variable so a test can make it fail.
+var seekEnd = func(f *os.File) (int64, error) { return f.Seek(0, io.SeekEnd) }
+
 func (b ByIDOpener) Open(ctx context.Context, volumeID string, size int64) (Device, error) {
 	dir := b.Dir
 	if dir == "" {
@@ -76,7 +79,7 @@ func (b ByIDOpener) Open(ctx context.Context, volumeID string, size int64) (Devi
 			if err != nil {
 				continue
 			}
-			got, serr := f.Seek(0, io.SeekEnd)
+			got, serr := seekEnd(f)
 			if serr != nil {
 				f.Close()
 				return nil, fmt.Errorf("cannot size %s: %w", path, serr)

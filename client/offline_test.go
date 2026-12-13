@@ -58,6 +58,12 @@ type fakeCloud struct {
 	failAttach       bool
 	stuckAttach      bool // attach never reaches in-use
 	failServer       bool
+	failCreate       bool
+	failDetach       bool
+	stuckDetachOnce  bool        // the first detach leaves the volume in-use
+	volSize          int         // GiB reported by Cinder; 0 means 2
+	getFail          map[int]int // 1-based GET /volumes/{id} call number -> HTTP status to answer
+	getCalls         int
 }
 
 func (f *fakeCloud) add(e string) {
@@ -106,6 +112,12 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
+		if f.failCreate {
+			f.events = append(f.events, "create-volume-refused")
+			f.mu.Unlock()
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		f.exists = true
 		f.status = "available"
 		if f.failCreateStatus != "" {
@@ -118,6 +130,11 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 	fs.Mux.HandleFunc("GET /volumes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
+		f.getCalls++
+		if code, ok := f.getFail[f.getCalls]; ok {
+			w.WriteHeader(code)
+			return
+		}
 		if !f.exists {
 			w.WriteHeader(http.StatusNotFound)
 			return
@@ -126,7 +143,11 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 		if f.attached != "" {
 			att = fmt.Sprintf(`[{"server_id":%q}]`, f.attached)
 		}
-		json200(w, http.StatusOK, fmt.Sprintf(`{"volume":{"id":%q,"status":%q,"size":2,"attachments":%s}}`, offVolID, f.status, att))
+		size := f.volSize
+		if size == 0 {
+			size = 2
+		}
+		json200(w, http.StatusOK, fmt.Sprintf(`{"volume":{"id":%q,"status":%q,"size":%d,"attachments":%s}}`, offVolID, f.status, size, att))
 	})
 	fs.Mux.HandleFunc("DELETE /volumes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -154,6 +175,16 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		f.events = append(f.events, "detach")
+		if f.failDetach {
+			f.failDetach = false // only the first detach; the cleanup one succeeds
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if f.stuckDetachOnce {
+			f.stuckDetachOnce = false
+			w.WriteHeader(http.StatusAccepted)
+			return
+		}
 		f.attached = ""
 		f.status = "available"
 		w.WriteHeader(http.StatusAccepted)
@@ -340,6 +371,75 @@ func TestOfflineFailuresDiscardTheVolume(t *testing.T) {
 	}
 }
 
+// Each failure must surface its own cause (not just "some error"), and the
+// cleanup must leave no volume behind.
+func TestOfflineFailureCauses(t *testing.T) {
+	cases := []struct {
+		name     string
+		setup    func(*fakeCloud, *fakeEditor, *fakeOpener)
+		wantErr  string
+		notErr   string
+		noVolume bool // the volume never existed: nothing to delete
+	}{
+		{name: "create refused", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.failCreate = true },
+			wantErr: "failed to create volume from snapshot", noVolume: true},
+		{name: "wait read fails", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.getFail = map[int]int{1: 500} },
+			wantErr: "could not read volume"},
+		{name: "volume in error status", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.failCreateStatus = "error" },
+			wantErr: "is in status error"},
+		{name: "volume read fails", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.getFail = map[int]int{2: 500} },
+			wantErr: "failed to read volume"},
+		{name: "volume size zero", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.volSize = -1 },
+			wantErr: "reports size"},
+		{name: "attach refused", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.failAttach = true },
+			wantErr: "failed to attach volume"},
+		{name: "attach stuck", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.stuckAttach = true },
+			wantErr: "did not become in-use"},
+		{name: "device cannot be opened", setup: func(_ *fakeCloud, _ *fakeEditor, o *fakeOpener) { o.err = errors.New("no device") },
+			wantErr: "failed to open the device"},
+		{name: "editor fails", setup: func(_ *fakeCloud, e *fakeEditor, _ *fakeOpener) { e.err = errors.New("no room") },
+			wantErr: "offline edit of volume"},
+		{name: "fsync fails", setup: func(_ *fakeCloud, _ *fakeEditor, o *fakeOpener) { o.disk.syncErr = errors.New("EIO") },
+			wantErr: "failed to fsync the device"},
+		{name: "detach refused", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.failDetach = true },
+			wantErr: "failed to detach volume"},
+		{name: "detach never completes", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) { f.stuckDetachOnce = true },
+			wantErr: "did not become available after detach"},
+		{name: "cleanup read fails", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) {
+			f.failCreateStatus = "error"
+			f.getFail = map[int]int{2: 500}
+		}, wantErr: "cleanup: failed to read volume"},
+		{name: "volume already gone at cleanup", setup: func(f *fakeCloud, _ *fakeEditor, _ *fakeOpener) {
+			f.failCreateStatus = "error"
+			f.getFail = map[int]int{2: 404}
+		}, wantErr: "is in status error", notErr: "cleanup"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeCloud{}
+			cli := setupOfflineCloud(t, f)
+			spec, ed, op := offlineFixture(f)
+			spec.AttachTimeout = 50 * time.Millisecond
+			tc.setup(f, ed, op)
+
+			_, err := cli.CreateServerFromOfflineEditedVolume(context.Background(),
+				servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, spec)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+			if tc.notErr != "" {
+				assert.NotContains(t, err.Error(), tc.notErr)
+			}
+			assert.False(t, f.exists, "volume leaked: %v", f.log())
+			if tc.noVolume {
+				assert.Equal(t, -1, f.index("delete-volume"), "nothing to delete: %v", f.log())
+			} else {
+				assert.GreaterOrEqual(t, f.index("delete-volume"), 0, "volume not deleted: %v", f.log())
+			}
+			assert.Equal(t, -1, f.index("create-server"), "server must not be created: %v", f.log())
+		})
+	}
+}
+
 func TestOfflineValidation(t *testing.T) {
 	f := &fakeCloud{}
 	cli := setupOfflineCloud(t, f)
@@ -392,6 +492,14 @@ func TestByIDOpener(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "refusing")
 	})
+	t.Run("seek failure refused", func(t *testing.T) {
+		old := seekEnd
+		seekEnd = func(*os.File) (int64, error) { return 0, errors.New("ESPIPE") }
+		defer func() { seekEnd = old }()
+		_, err := ByIDOpener{Dir: dir, Timeout: time.Second}.Open(context.Background(), offVolID, 4096)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "cannot size")
+	})
 	t.Run("absent device times out", func(t *testing.T) {
 		start := time.Now()
 		_, err := ByIDOpener{Dir: t.TempDir(), Timeout: 200 * time.Millisecond}.Open(context.Background(), offVolID, 4096)
@@ -425,6 +533,7 @@ func TestOwnServerID(t *testing.T) {
 	t.Run("configured but not a UUID", func(t *testing.T) {
 		_, err := OwnServerID(ctx, "my-server", "")
 		require.Error(t, err)
+		assert.Contains(t, err.Error(), "provider_server_id")
 	})
 	t.Run("metadata uuid", func(t *testing.T) {
 		s := doc(200, `{"uuid":"`+offProvID+`","name":"garm"}`)
@@ -433,17 +542,21 @@ func TestOwnServerID(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, offProvID, id)
 	})
-	for name, s := range map[string]*httptest.Server{
-		"404":         doc(404, ""),
-		"no uuid":     doc(200, `{"name":"x"}`),
-		"bad uuid":    doc(200, `{"uuid":"zzz"}`),
-		"not json":    doc(200, `<html>`),
-		"huge answer": doc(200, `{"uuid":"`+strings.Repeat("a", 3<<20)+`"}`),
+	for name, c := range map[string]struct {
+		s    *httptest.Server
+		want string
+	}{
+		"404":         {doc(404, ""), "HTTP 404"},
+		"no uuid":     {doc(200, `{"name":"x"}`), "no valid uuid"},
+		"bad uuid":    {doc(200, `{"uuid":"zzz"}`), "no valid uuid"},
+		"not json":    {doc(200, `<html>`), "unreadable metadata document"},
+		"huge answer": {doc(200, `{"uuid":"`+strings.Repeat("a", 3<<20)+`"}`), "unreadable metadata document"},
 	} {
 		t.Run("refused: "+name, func(t *testing.T) {
-			defer s.Close()
-			_, err := OwnServerID(ctx, "", s.URL)
+			defer c.s.Close()
+			_, err := OwnServerID(ctx, "", c.s.URL)
 			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.want)
 		})
 	}
 	t.Run("refused: unreachable", func(t *testing.T) {
@@ -452,5 +565,11 @@ func TestOwnServerID(t *testing.T) {
 		s.Close()
 		_, err := OwnServerID(ctx, "", url)
 		require.Error(t, err)
+		assert.Contains(t, err.Error(), "unreachable")
+	})
+	t.Run("refused: malformed URL", func(t *testing.T) {
+		_, err := OwnServerID(ctx, "", "http://[::1")
+		require.Error(t, err)
+		assert.NotContains(t, err.Error(), "unreachable")
 	})
 }
