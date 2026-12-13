@@ -298,6 +298,9 @@ func TestDeadlineDuringTheWritePhaseNeverLeavesAHalfWrite(t *testing.T) {
 		} else if got == all && err != nil {
 			sawWrite = true
 		}
+		if len(e.md.writes) != 0 && c.calls > n && c.writesAt == 0 {
+			t.Fatalf("n=%d: a cancellation seen before the first write did not stop the edit", n)
+		}
 		if err == nil && c.calls > n {
 			t.Fatalf("n=%d: the edit succeeded after it saw the cancellation", n)
 		}
@@ -428,6 +431,7 @@ type flipCtx struct {
 	n, calls int
 	md       *memDisk
 	readsAt  int
+	writesAt int
 }
 
 func (c *flipCtx) Err() error {
@@ -435,6 +439,7 @@ func (c *flipCtx) Err() error {
 	if c.calls > c.n {
 		if c.calls == c.n+1 {
 			c.readsAt = c.md.reads
+			c.writesAt = len(c.md.writes)
 		}
 		return context.Canceled
 	}
