@@ -16,6 +16,7 @@ package client
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -157,10 +158,12 @@ func (o *OpenstackClient) CreateServerFromImage(ctx context.Context, createOpts 
 	settings := newCreateSettings(opts)
 	defer func() {
 		if err != nil {
+			target := createOpts.Name
 			if srv.ID != "" {
-				o.cleanupServer(ctx, srv.ID)
-			} else {
-				o.cleanupServer(ctx, createOpts.Name)
+				target = srv.ID
+			}
+			if cerr := o.cleanupServer(ctx, target); cerr != nil {
+				err = errors.Join(err, cerr)
 			}
 		}
 	}()
@@ -181,10 +184,12 @@ func (o *OpenstackClient) CreateServerFromVolume(ctx context.Context, createOpts
 	settings := newCreateSettings(opts)
 	defer func() {
 		if err != nil {
+			target := name
 			if srv.ID != "" {
-				o.cleanupServer(ctx, srv.ID)
-			} else {
-				o.cleanupServer(ctx, name)
+				target = srv.ID
+			}
+			if cerr := o.cleanupServer(ctx, target); cerr != nil {
+				err = errors.Join(err, cerr)
 			}
 		}
 	}()
@@ -200,10 +205,16 @@ func (o *OpenstackClient) CreateServerFromVolume(ctx context.Context, createOpts
 	return o.GetServer(ctx, srv.ID)
 }
 
-func (o *OpenstackClient) cleanupServer(ctx context.Context, id string) {
+// cleanupServer deletes a server left by a failed create. It outlives a
+// cancelled ctx, and its error is returned so the caller reports a server that
+// may still exist.
+func (o *OpenstackClient) cleanupServer(ctx context.Context, id string) error {
 	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 120*time.Second)
 	defer cancel()
-	_ = o.DeleteServer(cleanupCtx, id, true)
+	if err := o.DeleteServer(cleanupCtx, id, true); err != nil {
+		return fmt.Errorf("cleanup: failed to delete server %s, it may still exist: %w", id, err)
+	}
+	return nil
 }
 
 // GetServer creates a new server.

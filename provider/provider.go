@@ -17,6 +17,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	execution "github.com/cloudbase/garm-provider-common/execution/v0.1.0"
@@ -45,6 +46,17 @@ var statusMap = map[string]params.InstanceStatus{
 var addrTypeMap = map[string]params.AddressType{
 	"fixed":    params.PrivateAddress,
 	"floating": params.PublicAddress,
+}
+
+// OfflineEditor rewrites the runner name inside the root volume before its
+// first boot (offline_hostname). It is replaced by the real Windows editor;
+// until then the extra spec is refused at run time, before any volume exists.
+var OfflineEditor client.Editor = unimplementedEditor{}
+
+type unimplementedEditor struct{}
+
+func (unimplementedEditor) Edit(context.Context, client.ReadWriterAt, int64, string) error {
+	return errors.New("offline_hostname: this build has no disk editor")
 }
 
 func NewOpenStackProvider(ctx context.Context, configPath, controllerID string) (execution.ExternalProvider, error) {
@@ -177,6 +189,32 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 	}
 
 	var srv client.ServerWithExt
+	if spec.OfflineHostname {
+		if _, none := OfflineEditor.(unimplementedEditor); none {
+			return params.ProviderInstance{}, errors.New("offline_hostname: this build has no disk editor")
+		}
+		serverID, err := client.OwnServerID(ctx, a.cfg.ProviderServerID, a.cfg.MetadataURL)
+		if err != nil {
+			return params.ProviderInstance{}, fmt.Errorf("offline_hostname: %w", err)
+		}
+		off := client.OfflineSpec{
+			RunnerName:       spec.BootstrapParams.Name,
+			SnapshotID:       spec.BootSourceSnapshotID,
+			VolumeType:       spec.StorageBackend,
+			Metadata:         spec.Properties,
+			ProviderServerID: serverID,
+			Editor:           OfflineEditor,
+			Devices:          client.ByIDOpener{},
+		}
+		if spec.bootDiskSizeSet {
+			off.SizeGB = int(spec.BootDiskSize)
+		}
+		srv, err = a.cli.CreateServerFromOfflineEditedVolume(ctx, srvCreateOpts, off, client.WithActiveTimeout(spec.CreateTimeout))
+		if err != nil {
+			return params.ProviderInstance{}, fmt.Errorf("failed to create server with offline rename: %w", err)
+		}
+		return openstackServerToInstance(srv), nil
+	}
 	if !spec.BootFromVolume {
 		srv, err = a.cli.CreateServerFromImage(ctx, srvCreateOpts, client.WithActiveTimeout(spec.CreateTimeout))
 		if err != nil {

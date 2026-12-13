@@ -29,7 +29,10 @@ jobs:
         run: |
           go build -mod=vendor ./...
           go vet -mod=vendor -tags testing ./...
+      - name: Build and vet every platform the release ships
+        # The platforms are read from scripts/build-static.sh, never listed here.
+        run: go run -mod=vendor ./internal/releasetargets/cmd
       - name: Format
-        run: test -z "$(gofmt -l -s client provider config main.go)"
+        run: test -z "$(gofmt -l -s client provider config internal main.go)"
       - name: Unit tests
         run: go test -race -mod=vendor -tags testing -count=1 ./...
