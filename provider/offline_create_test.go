@@ -103,7 +103,7 @@ func withEditor(t *testing.T, e client.Editor) {
 
 func TestCreateInstanceOfflineRefusedWithoutEditor(t *testing.T) {
 	p, data, writes := offlineProvider(t, config.Config{})
-	withEditor(t, unimplementedEditor{})
+	withEditor(t, nil)
 
 	_, err := p.CreateInstance(context.Background(), data)
 	require.Error(t, err)
