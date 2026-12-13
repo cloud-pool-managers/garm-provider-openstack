@@ -321,7 +321,7 @@ func TestSetupValueReadFailureRefused(t *testing.T) {
 	copy(hive[i-0x14:], "xx") // the vk signature
 	e := envOfHive(hive)
 	err := e.edit("runner-1")
-	if err == nil || !strings.Contains(err.Error(), "SYSTEM\\Setup\\SystemSetupInProgress") {
+	if err == nil || errors.Is(err, ErrGeneralized) || !strings.Contains(err.Error(), "reading SYSTEM\\Setup\\SystemSetupInProgress") {
 		t.Fatalf("err = %v", err)
 	}
 	if len(e.md.writes) != 0 {
