@@ -38,8 +38,11 @@ const (
 	DefaultDeviceTimeout = 60 * time.Second
 	// DefaultEditTimeout bounds the edit of the device: reading a SYSTEM hive
 	// of about 12 MB (256 MB at most) from an attached Cinder volume takes
-	// seconds, so five minutes passes a real hive comfortably and stops a hung
-	// or tarpitted device before it holds the volume and the lock for ever.
+	// seconds, so five minutes passes a real hive comfortably. The deadline is
+	// checked before every read: a device that answers slowly is cut at the
+	// next read. A single read that never returns is NOT interrupted (a
+	// ReaderAt has no cancellation); only the detach and the volume timeouts
+	// bound that case.
 	DefaultEditTimeout = 5 * time.Minute
 )
 
