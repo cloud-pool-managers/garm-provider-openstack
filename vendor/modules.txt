@@ -22,6 +22,16 @@ github.com/cloudbase/garm-provider-common/util
 # github.com/felixge/httpsnoop v1.1.0
 ## explicit; go 1.25
 github.com/felixge/httpsnoop
+# github.com/go-filesystems/interface v0.6.0
+## explicit; go 1.27.1
+# github.com/go-filesystems/ntfs v0.7.2
+## explicit; go 1.27.4
+# github.com/go-mswin/regf v0.2.0
+## explicit; go 1.27.4
+# github.com/go-volumes/gpt v0.2.0
+## explicit; go 1.26.4
+# github.com/go-volumes/safeio v0.1.1
+## explicit; go 1.27.1
 # github.com/gofrs/uuid/v5 v5.5.1
 ## explicit; go 1.25
 github.com/gofrs/uuid/v5
