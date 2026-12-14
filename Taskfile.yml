@@ -236,6 +236,18 @@ tasks:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo udevadm control --reload
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} id {{shellQuote (shellQuote .GARM_UNIT_USER)}}
 
+  garm:user:leave-group:
+    desc: "Remove the garm unit user from one group in /etc/group, e.g. the root-equivalent incus-admin (GARM_UNIT_USER=<user> GROUP=<group>); restart garm afterwards for it to apply"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS, GARM_UNIT_USER, GROUP]
+    preconditions:
+      # garm-disks is what lets the provider open the volumes it attaches.
+      - sh: '{{if eq .GROUP "garm-disks"}}false{{else}}true{{end}}'
+        msg: "GROUP=garm-disks is the group offline_hostname needs; refusing to remove it"
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo gpasswd --delete {{shellQuote (shellQuote .GARM_UNIT_USER)}} {{shellQuote (shellQuote .GROUP)}}
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} id {{shellQuote (shellQuote .GARM_UNIT_USER)}}
+
   garm:activate:
     desc: "Make an unpacked release the active garm and restart the service (VERSION=vX.Y.Z); garm:rollback undoes the last garm:deploy"
     requires:
@@ -316,6 +328,13 @@ tasks:
       SINCE: '{{.SINCE | default "30 min ago"}}'
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo journalctl -u garm --no-pager --since {{shellQuote (shellQuote .SINCE)}}
+
+  garm:providers:
+    desc: "List the providers garm is configured with (name, type, description)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli provider list
 
   garm:pools:
     desc: List the pools
