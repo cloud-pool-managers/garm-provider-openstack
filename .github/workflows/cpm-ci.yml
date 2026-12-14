@@ -16,6 +16,26 @@ permissions:
   contents: read
 
 jobs:
+  client-windows:
+    name: client tests (windows, GitHub-hosted)
+    # runs client/offline_lock_other_test.go, which no Linux lane executes
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Client tests without flock
+        # The rest of the client suite exercises the flock path and is Unix
+        # only by design; these two tests are the ones that apply here. -v
+        # gotest (pinned tag) exits 1 when an alternative of -run matches
+        # nothing, so a rename cannot leave this job green running nothing.
+        shell: bash
+        run: |
+          # gotest's module needs a newer go than go.mod pins; only the install may fetch it
+          GOTOOLCHAIN=auto GOBIN="$RUNNER_TEMP/bin" go install github.com/go-fleettools/fleettools/cmd/gotest@v0.233.0
+          "$RUNNER_TEMP/bin/gotest" -mod=vendor -tags testing -count=1 -v -run '^(TestOfflineCreateIsRefusedWithoutFlock|TestLockStubsRefuse)$' ./client/
   test:
     name: test (linux/amd64, tags testing)
     runs-on: ubuntu-22.04
@@ -32,6 +52,13 @@ jobs:
       - name: Build and vet every platform the release ships
         # The platforms are read from scripts/build-static.sh, never listed here.
         run: go run -mod=vendor ./internal/releasetargets/cmd
+      - name: Build and vet a GOOS without flock that the release does not ship
+        # client/offline_lock_other*.go carries the build tag of every GOOS
+        # without flock. The release-target lane above already builds and vets
+        # windows/amd64 with -tags testing; plan9 is the other such GOOS.
+        run: |
+          GOOS=plan9 GOARCH=amd64 go build -mod=vendor ./...
+          GOOS=plan9 GOARCH=amd64 go vet -mod=vendor -tags testing ./...
       - name: Format
         run: test -z "$(gofmt -l -s client provider config internal main.go)"
       - name: Unit tests
