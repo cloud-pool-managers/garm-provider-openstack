@@ -131,6 +131,14 @@ which starts `/opt/garm/garm`, so a deploy never edits the unit. The steps are
 also tasks of their own: `garm:release:fetch`, `garm:release:install`,
 `garm:activate`, `garm:unit:install`, `garm:restart`.
 
+The drop-in also resets `SupplementaryGroups=`, so the unit no longer runs in a
+group the base unit grants, such as the root-equivalent `incus-admin`: garm's
+only provider is this external one (`task garm:providers` lists them), which
+never talks to Incus. The groups the unit user holds in `/etc/group` still
+apply (`garm-disks`, see below); remove a group from there with
+`task garm:user:leave-group GARM_UNIT_USER=<user> GROUP=incus-admin` (it refuses
+`garm-disks`), then `garm:unit:install` and `garm:restart`.
+
 `garm:restart` (and so deploy, activate and rollback) ends with `garm:ready`,
 which fails unless the API answers 2xx within about 65 s; these tasks refuse to
 start unless `GARM_API_URL` is `https://HOST[:PORT]`, rather than restart the
