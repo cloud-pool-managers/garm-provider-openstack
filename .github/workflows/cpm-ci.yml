@@ -23,6 +23,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false # nothing here pushes; keep the token out of .git/config
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -42,6 +44,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false # nothing here pushes; keep the token out of .git/config
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
