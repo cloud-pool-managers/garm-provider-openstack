@@ -32,6 +32,15 @@ jobs:
       - name: Build and vet every platform the release ships
         # The platforms are read from scripts/build-static.sh, never listed here.
         run: go run -mod=vendor ./internal/releasetargets/cmd
+      - name: Build and vet where flock does not exist
+        # client/offline_lock_other*.go carries the build tag of every GOOS
+        # without flock; no other lane compiles it, so the path that refuses
+        # before any volume is created could rot unseen.
+        run: |
+          GOOS=windows GOARCH=amd64 go build -mod=vendor ./...
+          GOOS=windows GOARCH=amd64 go vet -mod=vendor -tags testing ./...
+          GOOS=plan9 GOARCH=amd64 go build -mod=vendor ./...
+          GOOS=plan9 GOARCH=amd64 go vet -mod=vendor -tags testing ./...
       - name: Format
         run: test -z "$(gofmt -l -s client provider config internal main.go)"
       - name: Unit tests
