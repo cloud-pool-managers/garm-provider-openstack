@@ -26,8 +26,11 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - name: Client tests
-        run: go test -mod=vendor -tags testing -count=1 ./client/
+      - name: Client tests without flock
+        # The rest of the client suite exercises the flock path and is Unix
+        # only by design; these two tests are the ones that apply here. -v
+        # lists them so a selection that matched nothing is visible.
+        run: go test -mod=vendor -tags testing -count=1 -v -run '^(TestOfflineCreateIsRefusedWithoutFlock|TestLockStubsRefuse)$' ./client/
   test:
     name: test (linux/amd64, tags testing)
     runs-on: ubuntu-22.04
