@@ -261,7 +261,10 @@ tasks:
       - sh: '{{if regexMatch "^[1-9][0-9]*$" .MAIN_PID}}true{{else}}false{{end}}'
         msg: "the garm unit has no running main process (MainPID={{shellQuote .MAIN_PID}}); see garm:restart and garm:logs"
     cmds:
-      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ps -o pid,user,group,supgid,supgrp,args --pid {{.MAIN_PID}}
+      # Quoted like every other remote argument. The precondition stays the guard:
+      # shellQuote emits bash's $'...' form for control bytes, which a non-bash
+      # remote login shell (dash) does not read as one word.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ps -o pid,user,group,supgid,supgrp,args --pid {{shellQuote (shellQuote .MAIN_PID)}}
 
   garm:activate:
     desc: "Make an unpacked release the active garm and restart the service (VERSION=vX.Y.Z); garm:rollback undoes the last garm:deploy"
