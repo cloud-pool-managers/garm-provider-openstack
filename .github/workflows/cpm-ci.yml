@@ -33,7 +33,8 @@ jobs:
         # nothing, so a rename cannot leave this job green running nothing.
         shell: bash
         run: |
-          GOBIN="$RUNNER_TEMP/bin" go install github.com/go-fleettools/fleettools/cmd/gotest@v0.233.0
+          # gotest's module needs a newer go than go.mod pins; only the install may fetch it
+          GOTOOLCHAIN=auto GOBIN="$RUNNER_TEMP/bin" go install github.com/go-fleettools/fleettools/cmd/gotest@v0.233.0
           "$RUNNER_TEMP/bin/gotest" -mod=vendor -tags testing -count=1 -v -run '^(TestOfflineCreateIsRefusedWithoutFlock|TestLockStubsRefuse)$' ./client/
   test:
     name: test (linux/amd64, tags testing)
