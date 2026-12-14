@@ -248,6 +248,21 @@ tasks:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo gpasswd --delete {{shellQuote (shellQuote .GARM_UNIT_USER)}} {{shellQuote (shellQuote .GROUP)}}
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} id {{shellQuote (shellQuote .GARM_UNIT_USER)}}
 
+  garm:unit:groups:
+    desc: "Show the user and the supplementary groups of the RUNNING garm process (its MainPID), which is what a restart applied; id shows /etc/group, not the process"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    vars:
+      MAIN_PID:
+        sh: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} systemctl show --property MainPID --value garm
+    preconditions:
+      # systemd reports 0 when the unit has no main process: ps would then print
+      # nothing, which must not read as "no group".
+      - sh: '{{if regexMatch "^[1-9][0-9]*$" .MAIN_PID}}true{{else}}false{{end}}'
+        msg: "the garm unit has no running main process (MainPID={{shellQuote .MAIN_PID}}); see garm:restart and garm:logs"
+    cmds:
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} ps -o pid,user,group,supgid,supgrp,args --pid {{.MAIN_PID}}
+
   garm:activate:
     desc: "Make an unpacked release the active garm and restart the service (VERSION=vX.Y.Z); garm:rollback undoes the last garm:deploy"
     requires:

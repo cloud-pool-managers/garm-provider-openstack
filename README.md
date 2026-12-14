@@ -137,7 +137,10 @@ only provider is this external one (`task garm:providers` lists them), which
 never talks to Incus. The groups the unit user holds in `/etc/group` still
 apply (`garm-disks`, see below); remove a group from there with
 `task garm:user:leave-group GARM_UNIT_USER=<user> GROUP=incus-admin` (it refuses
-`garm-disks`), then `garm:unit:install` and `garm:restart`.
+`garm-disks`), then `garm:unit:install` and `garm:restart`. `id` shows
+`/etc/group`, not what the running process got: `task garm:unit:groups` shows
+the user and supplementary groups of the unit's main process, and refuses when
+the unit has none.
 
 `garm:restart` (and so deploy, activate and rollback) ends with `garm:ready`,
 which fails unless the API answers 2xx within about 65 s; these tasks refuse to
