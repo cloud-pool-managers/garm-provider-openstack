@@ -29,8 +29,12 @@ jobs:
       - name: Client tests without flock
         # The rest of the client suite exercises the flock path and is Unix
         # only by design; these two tests are the ones that apply here. -v
-        # lists them so a selection that matched nothing is visible.
-        run: go test -mod=vendor -tags testing -count=1 -v -run '^(TestOfflineCreateIsRefusedWithoutFlock|TestLockStubsRefuse)$' ./client/
+        # gotest (pinned tag) exits 1 when an alternative of -run matches
+        # nothing, so a rename cannot leave this job green running nothing.
+        shell: bash
+        run: |
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/go-fleettools/fleettools/cmd/gotest@v0.233.0
+          "$RUNNER_TEMP/bin/gotest" -mod=vendor -tags testing -count=1 -v -run '^(TestOfflineCreateIsRefusedWithoutFlock|TestLockStubsRefuse)$' ./client/
   test:
     name: test (linux/amd64, tags testing)
     runs-on: ubuntu-22.04
