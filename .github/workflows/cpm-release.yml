@@ -29,10 +29,13 @@ jobs:
           CGO_ENABLED: "0"
           GOOS: linux
           GOARCH: amd64
+          # The tag name reaches the script as data, never as script text:
+          # git allows shell metacharacters in a ref name.
+          TAG: ${{ github.ref_name }}
         run: |
           mkdir -p dist
           go build -mod=vendor -trimpath -ldflags "-s -w" -o dist/garm-provider-openstack .
-          tar -C dist -czf "dist/garm-provider-openstack-${{ github.ref_name }}-linux-amd64.tar.gz" garm-provider-openstack
+          tar -C dist -czf "dist/garm-provider-openstack-${TAG}-linux-amd64.tar.gz" garm-provider-openstack
           rm dist/garm-provider-openstack
           (cd dist && sha256sum ./*.tar.gz > SHA256SUMS)
       - name: Publish
