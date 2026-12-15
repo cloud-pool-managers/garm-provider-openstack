@@ -282,14 +282,14 @@ tasks:
     vars: &garm_api_vars
       GARM_PROFILES:
         sh: '{{if .GARM_API_URL}}true{{else}}ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} garm-cli profile list{{end}}'
-      API_URL: '{{if .GARM_API_URL}}{{.GARM_API_URL}}{{else}}{{regexReplaceAll "^\\(current\\)\\s*\\|\\s*([^\\s|]+)\\s*\\|$" (regexFind "\\(current\\)\\s*\\|\\s*[^\\s|]+\\s*\\|" .GARM_PROFILES) "${1}"}}{{end}}'
+      API_URL: '{{if .GARM_API_URL}}{{.GARM_API_URL}}{{else}}{{$m := regexFindAll "(?m)\\(current\\) +\\| +[^ |\\n]+ +\\|$" .GARM_PROFILES -1}}{{if eq (len $m) 1}}{{regexReplaceAll "^\\(current\\) +\\| +([^ |\\n]+) +\\|$" (index $m 0) "${1}"}}{{end}}{{end}}'
     preconditions:
       - *garm_version
       # requires cannot see a derived value, and an empty or odd one would
       # restart garm and then fail the probe: refuse it before anything runs.
       - &garm_api_url
         sh: '{{if regexMatch "^https://[A-Za-z0-9.-]+(:[0-9]+)?$" .API_URL}}true{{else}}false{{end}}'
-        msg: "{{if .GARM_API_URL}}GARM_API_URL must be https://HOST[:PORT], got {{shellQuote .GARM_API_URL}}{{else}}GARM_API_URL is not set and the current garm-cli profile on the host gives no https://HOST[:PORT] BASE URL (task garm:cli:profiles; set a current profile or GARM_API_URL), got {{shellQuote .API_URL}}{{end}}"
+        msg: "{{if .GARM_API_URL}}GARM_API_URL must be https://HOST[:PORT], got {{shellQuote .GARM_API_URL}}{{else}}GARM_API_URL is not set and the garm-cli profile list on the host does not show EXACTLY ONE row marked (current) with an https://HOST[:PORT] BASE URL (none, or several, or another URL form; task garm:cli:profiles; set one current profile or GARM_API_URL), got {{shellQuote .API_URL}}{{end}}"
     cmds:
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo ln -f {{shellQuote (shellQuote (print .GARM_HOME "/releases/garm-" .VERSION "/garm"))}} {{.R_GARM_ACTIVE}}
       - task: garm:restart
