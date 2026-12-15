@@ -45,8 +45,16 @@ GARM_SSH=debian@garm.example.org
 GARM_KNOWN_HOSTS=/home/me/.config/garm-ci/known_hosts
 OS_CLOUD_NAME=myproject@mycloud
 BUILD_DIR=/home/me/src/garm-builds
-GARM_API_URL=https://garm.example.org:9997   # the garm-cli profile URL (task garm:cli:profiles)
+GARM_API_URL=https://garm.example.org:9997   # OPTIONAL: the garm-cli profile URL (task garm:cli:profiles)
 ```
+
+`GARM_API_URL` is optional. When it is unset, the tasks that need it (deploy,
+activate, rollback, restart, ready) use the BASE URL of the garm-cli profile
+marked `(current)` on the host, read with one `garm-cli profile list`; they
+fail with a clear message when there is no current profile or when more than
+one row is marked `(current)`. A set `GARM_API_URL` always wins. With it unset,
+even `task --dry` of these five tasks opens one read-only, host-key-pinned ssh
+to read the profile list.
 
 List the tasks with `task --list`. A release is built from a clean clone of its
 tag, deployed next to the previous versions, then made active through a hard
@@ -144,8 +152,9 @@ the unit has none.
 
 `garm:restart` (and so deploy, activate and rollback) ends with `garm:ready`,
 which fails unless the API answers 2xx within about 65 s; these tasks refuse to
-start unless `GARM_API_URL` is `https://HOST[:PORT]`, rather than restart the
-service and fail afterwards. It requests `GARM_API_URL/webhooks/` on the host
+start unless the API URL (`GARM_API_URL`, else the current garm-cli profile's)
+is `https://HOST[:PORT]`, rather than restart the
+service and fail afterwards. It requests `<API URL>/webhooks/` on the host
 with `curl --fail --noproxy '*'`, sent to 127.0.0.1 with `--connect-to`, so the
 TLS certificate is checked against the name it covers, and a proxy's 5xx or
 another program's 404 fails the check. garm must therefore listen on loopback
