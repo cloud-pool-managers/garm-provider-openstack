@@ -13,6 +13,20 @@
 
 The OpenStack external provider allows [garm](https://github.com/cloudbase/garm) to create Linux and Windows runners on top of OpenStack virtual machines.
 
+## JIT runners are required
+
+This provider only creates **JIT runners** (the bootstrap must carry `jit_config_enabled=true`,
+the default for current GARM pools). `CreateInstance` fails before any OpenStack call otherwise,
+on Linux and Windows.
+
+Why: for a non-JIT bootstrap, the user data rendered by `garm-provider-common` runs
+`./config.sh ... --token "$GITHUB_TOKEN"` (Linux) and `./config.cmd ... --token ...
+--windowslogonpassword ...` (Windows). That puts the GitHub registration token and the Windows
+logon password on a command line, where any local user can read them in the process table, and
+where they can end up in the boot log. The JIT templates fetch the runner credentials from the
+GARM metadata service instead and never pass a secret as an argument. We enforce this in the
+provider rather than patching the vendored templates.
+
 ## Build
 
 Clone the repo:

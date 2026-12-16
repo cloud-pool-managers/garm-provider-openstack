@@ -16,6 +16,7 @@ package provider
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -34,6 +35,22 @@ import (
 )
 
 var defaultBootDiskSize int64 = 50
+
+// errJITRequired is returned for a bootstrap that is not a JIT one. The
+// non-JIT templates of garm-provider-common run `config.sh --token ...` and
+// `config.cmd --token ... --windowslogonpassword ...`, which puts the GitHub
+// registration token (and the Windows logon password) on a command line,
+// visible in the process table and in the boot log.
+var errJITRequired = errors.New("this provider requires JIT runners: the bootstrap has jit_config_enabled=false, whose cloud-init puts the runner registration token (and on Windows the logon password) on a command line; enable JIT runners on the GARM pool")
+
+// requireJIT refuses any bootstrap that would render a registration token or
+// a logon password into the runner's user data command lines.
+func requireJIT(b params.BootstrapInstance) error {
+	if !b.JitConfigEnabled {
+		return errJITRequired
+	}
+	return nil
+}
 
 type ToolFetchFunc func(osType params.OSType, osArch params.OSArch, tools []params.RunnerApplicationDownload) (params.RunnerApplicationDownload, error)
 
@@ -334,6 +351,9 @@ func (m *machineSpec) MergeExtraSpecs(spec extraSpecs) {
 }
 
 func (m *machineSpec) ComposeUserData() ([]byte, error) {
+	if err := requireJIT(m.BootstrapParams); err != nil {
+		return nil, err
+	}
 	bootstrapParams := m.BootstrapParams
 	bootstrapParams.UserDataOptions.DisableUpdatesOnBoot = m.DisableUpdates
 	bootstrapParams.UserDataOptions.ExtraPackages = m.ExtraPackages

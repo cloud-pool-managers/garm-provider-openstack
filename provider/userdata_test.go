@@ -105,13 +105,14 @@ func linuxSpec(disable bool) *machineSpec {
 			TempDownloadToken: Ptr("test-token"),
 		},
 		BootstrapParams: params.BootstrapInstance{
-			Name:          "runner",
-			InstanceToken: "tok",
-			OSType:        params.Linux,
-			OSArch:        params.Amd64,
-			CallbackURL:   "http://garm/callback",
-			MetadataURL:   "http://garm/metadata",
-			ProxyConfig:   params.ProxyConfig{HTTPProxy: "http://proxy:3128"},
+			Name:             "runner",
+			InstanceToken:    "tok",
+			OSType:           params.Linux,
+			OSArch:           params.Amd64,
+			CallbackURL:      "http://garm/callback",
+			MetadataURL:      "http://garm/metadata",
+			JitConfigEnabled: true,
+			ProxyConfig:      params.ProxyConfig{HTTPProxy: "http://proxy:3128"},
 		},
 	}
 }
