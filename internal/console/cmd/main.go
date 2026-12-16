@@ -130,9 +130,14 @@ var homeDir = func() (string, error) {
 // (permission, I/O) is left to clientconfig, which then fails. The path is
 // resolved as gophercloud's pathOrContents does (utils/v2/internal/util.go:
 // 90-102): "~" is the home directory, "~/x" is under it, "~x" stays literal.
-// A value that is not a file at all (inline PEM) fails Stat with an error
-// other than ErrNotExist, so it is not reported absent either.
+// Inline PEM is never reported absent.
 func absent(path string) bool {
+	// Inline PEM: pathOrContents takes any value that is not a file as the
+	// contents (util.go:112). Stat alone cannot tell it, because base64 holds
+	// "/" and on Linux each short piece is then a plain ENOENT.
+	if strings.Contains(path, "-----BEGIN") {
+		return false
+	}
 	if path[0] == '~' {
 		h, err := homeDir()
 		if err != nil {

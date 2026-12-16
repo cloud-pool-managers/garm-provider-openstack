@@ -292,6 +292,18 @@ func TestHomeDirFollowsTheUserLookup(t *testing.T) {
 	}
 }
 
+// Base64 holds "/", so Stat of a short inline PEM is a plain ENOENT on every
+// system (a long one is ENAMETOOLONG only on some): it must still not be absent.
+func TestAbsentInlinePEM(t *testing.T) {
+	pem := "-----BEGIN CERTIFICATE-----\nAAAA/BBBB\n-----END CERTIFICATE-----\n"
+	if _, err := os.Stat(pem); !os.IsNotExist(err) {
+		t.Fatalf("precondition: Stat(pem) = %v, want ENOENT", err)
+	}
+	if absent(pem) {
+		t.Fatal("an inline PEM is contents, not a missing path")
+	}
+}
+
 // An inline PEM is not a file: it must neither warn nor be dropped.
 func TestConnectUsesAnInlinePEMCACert(t *testing.T) {
 	clearOS(t)
