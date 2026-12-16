@@ -75,10 +75,27 @@ Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=�
 `cloud:inventory`, `cloud:console NAME=<server name or id> [LINES=200]`
 (read-only: the tail of the Nova console log of one server, to see where a
 runner stops booting; refuses an unknown or ambiguous name, a `NAME` outside
-`[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, and strips terminal
-escapes and invisible format characters from the guest's text). Unlike the
-osvm tasks it needs a Go toolchain. Known limits: the response body is not
-capped client-side (Nova bounds it through `length`), and sanitising can expand
+`[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, strips terminal
+escapes from the guest's text and shows invisible format characters (Unicode
+Cf) escaped as `\uNNNN`). It builds its compute client with gophercloud's
+`clientconfig.NewServiceClient`: the region (`OS_REGION_NAME`, overridden by the
+entry's `region_name`), the endpoint interface, `verify`, the client certificate
+and an existing `cacert` (entry or `OS_CACERT`; `~/` is expanded, and inline PEM
+text is accepted, as gophercloud does) keep their usual meaning. For
+verification, `OS_INSECURE` never turns it off for a `clouds.yaml` entry:
+clientconfig sets `verify` to true when the entry has none (vendored
+`clientconfig/requests.go:307-310`) and the entry's `verify` always overrides
+`OS_INSECURE` (`:797-801`). Only `verify: false` in the entry disables
+verification; the task adds no switch of its own. One case differs: a `cacert` file that does not exist, whether it comes from
+`clouds.yaml`, `secure.yaml`, `clouds-public.yaml` or `OS_CACERT`, is ignored
+with one warning on stderr (`console: warning: cacert <path> not found; ignoring
+it`); verification stays on, against `OS_CACERT` if that file exists, else the
+system roots. A `cacert` that exists but is unreadable or malformed still fails. Unlike the osvm
+tasks it needs a Go toolchain. A Windows guest boots on VGA, not on the serial console, so the
+console log of a `garm-win` runner shows little or nothing; read its screen with
+`osvm screen-timeline --server <name>` (fleettools). Known limits: the response
+body is not capped client-side (Nova's `length` counts lines, so it does not
+bound the byte size), and sanitising can expand
 the text before the byte cap applies, by up to about 8x in the worst case (the
 3 bytes `ESC P LF` become a 21-byte marker plus the newline).
 `cloud:volume:delete ID=…` is always a dry run; the deletion
