@@ -87,6 +87,9 @@ func (m missingCA) LoadCloudsYAML() (map[string]clientconfig.Cloud, error) {
 	return clouds, nil
 }
 
+// unsetenv is a seam so a test can force the failure of the unset.
+var unsetenv = os.Unsetenv
+
 // absent reports a file that certainly does not exist; any other stat error
 // (permission, I/O) is left to clientconfig, which then fails.
 func absent(path string) bool {
@@ -112,7 +115,9 @@ func warnMissing(w io.Writer, path string) {
 func connect(ctx context.Context, cloud string, warn io.Writer) (*gophercloud.ServiceClient, error) {
 	if p := os.Getenv("OS_CACERT"); p != "" && absent(p) {
 		warnMissing(warn, p)
-		_ = os.Unsetenv("OS_CACERT") // fails only for an invalid name, which this is not
+		if err := unsetenv("OS_CACERT"); err != nil {
+			return nil, err
+		}
 	}
 	return clientconfig.NewServiceClient(ctx, "compute", &clientconfig.ClientOpts{
 		Cloud:    cloud,

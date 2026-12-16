@@ -250,3 +250,15 @@ func TestConnectReportsAnUnreadableCloudsYAML(t *testing.T) {
 		t.Fatalf("err = %v, want the clouds.yaml load error", err)
 	}
 }
+
+func TestConnectFailsWhenOSCACertCannotBeUnset(t *testing.T) {
+	clearOS(t)
+	cloudsYAML(t, fakeCloud(t, false).URL, "") // everything else would succeed
+	t.Setenv("OS_CACERT", missingPath(t))
+	old := unsetenv
+	unsetenv = func(string) error { return fmt.Errorf("boom") }
+	defer func() { unsetenv = old }()
+	if c, err := connect(context.Background(), "c", &bytes.Buffer{}); err == nil || c != nil || err.Error() != "boom" {
+		t.Fatalf("connect = %v, %v; want the unset error", c, err)
+	}
+}
