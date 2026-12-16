@@ -14,7 +14,10 @@
 
 // Command console prints the tail of the Nova console log of one server
 // (task cloud:console). Credentials come from the clouds.yaml entry named by
-// --cloud, as for osvm; nothing secret is taken from argv or the environment.
+// --cloud, as for osvm, through gophercloud's clientconfig; that library may
+// also read OS_* variables of the caller's environment to complete or override
+// the entry. This program itself takes no secret on its command line and
+// never prints one. Error texts are sanitised and capped before printing.
 package main
 
 import (
@@ -44,11 +47,11 @@ func main() {
 	defer cancel()
 	c, err := clientconfig.NewServiceClient(ctx, "compute", &clientconfig.ClientOpts{Cloud: *cloud})
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "console: compute client:", err)
+		fmt.Fprintln(os.Stderr, "console: compute client:", console.ErrorText(err))
 		os.Exit(1)
 	}
 	if err := console.Run(ctx, c, *name, *lines, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, "console:", err)
+		fmt.Fprintln(os.Stderr, "console:", console.ErrorText(err))
 		os.Exit(1)
 	}
 }

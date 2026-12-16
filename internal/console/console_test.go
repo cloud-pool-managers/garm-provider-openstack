@@ -21,6 +21,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -34,6 +35,8 @@ type fakeNova struct {
 	log     string
 	reqs    []string
 	actions []string // raw bodies of POST .../action
+
+	filters []string // name filters received by the list
 
 	failList   bool // answer the list with a 500
 	badList    bool // answer the list with a body that does not decode
@@ -56,8 +59,15 @@ func (f *fakeNova) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// Like Nova, the name filter is a regexp matching anywhere; a fake
 		// that ignored the anchors would hide a substring match.
 		list := []map[string]any{}
+		filter := r.URL.Query().Get("name")
+		f.filters = append(f.filters, filter)
+		re, err := regexp.Compile(filter)
+		if err != nil {
+			http.Error(w, "bad filter", http.StatusBadRequest)
+			return
+		}
 		for id, name := range f.servers {
-			if strings.Contains(name, strings.Trim(r.URL.Query().Get("name"), "^$")) {
+			if re.MatchString(name) {
 				list = append(list, map[string]any{"id": id, "name": name})
 			}
 		}
@@ -194,15 +204,26 @@ func TestSanitize(t *testing.T) {
 		{"csi with params", "a\x1b[2J\x1b[1;1Hb\x1b[?25l", "ab"},
 		{"osc bel", "a\x1b]0;evil title\x07b", "ab"},
 		{"osc st", "a\x1b]52;c;ZGF0YQ==\x1b\\b", "ab"},
-		{"dcs unterminated", "a\x1bPsecret", "a"},
+		{"dcs unterminated at LF keeps later lines", "a\x1bPsecret\nline2\nline3\n", "a" + UnterminatedMarker + "\nline2\nline3\n"},
+		{"osc unterminated at LF keeps later lines", "a\x1b]0;title\nline2\n", "a" + UnterminatedMarker + "\nline2\n"},
+		{"apc unterminated at EOF", "a\x1b_secret", "a" + UnterminatedMarker},
+		{"sos and pm unterminated", "\x1bXx\n\x1b^y\nz", UnterminatedMarker + "\n" + UnterminatedMarker + "\nz"},
+		{"string escape ends at BEL before LF", "a\x1b]0;t\x07b\nc", "ab\nc"},
+		{"string escape ends at ST before LF", "a\x1bPq\x1b\\b\nc", "ab\nc"},
+		{"two byte escape keeps LF", "a\x1b\nb", "a\nb"},
+		{"two byte escape with intermediate keeps LF", "a\x1b(\nb", "a\nb"},
+		{"two byte escape keeps other C0", "a\x1b\x01b", `a\x01b`},
+		{"two byte escape keeps DEL", "a\x1b\x7fb", `a\x7fb`},
+		{"two byte escape keeps UTF-8", "a\x1béb", "aéb"},
+		{"zero width space", "a" + string(rune(0x200b)) + "b", `a\` + "u200bb"},
+		{"isolate", "a" + string(rune(0x2066)) + "b", `a\` + "u2066b"},
+		{"tag character", "a" + string(rune(0xe0041)) + "b", `a\` + "ue0041b"},
 		{"two byte", "a\x1bcb\x1b(Bc", "abc"},
 		{"lone esc at end", "a\x1b", "a"},
 		{"unterminated csi", "a\x1b[31", "a"},
 		{"bell backspace nul del", "a\x07\x08\x00\x7fb", `a\x07\x08\x00\x7fb`},
 		{"c1 csi", "a\u009b31mb", `a\u009b31mb`},
 		{"bidi", "a" + string(rune(0x202e)) + "b", `a\` + "u202eb"},
-		//‮b", `a‮b`},
-		//‮b", `a‮b`},
 		{"invalid utf8", "a\xffb", "a�b"},
 		{"utf8 kept", "héllo ✓", "héllo ✓"},
 	}
@@ -227,6 +248,17 @@ func TestRunSanitisesGuestText(t *testing.T) {
 	}
 	if out.String() != "okdone\n" {
 		t.Fatalf("out=%q", out.String())
+	}
+}
+
+func TestRunUnterminatedEscapeIsNotAnEmptyLog(t *testing.T) {
+	_, c := newFake(t, map[string]string{idA: "s"}, "boot\n\x1bPnever closed\nlast line\n")
+	var out bytes.Buffer
+	if err := Run(context.Background(), c, "s", 10, &out); err != nil {
+		t.Fatal(err)
+	}
+	if want := "boot\n" + UnterminatedMarker + "\nlast line\n"; out.String() != want {
+		t.Fatalf("out=%q want %q", out.String(), want)
 	}
 }
 
@@ -296,6 +328,25 @@ func TestServerFailuresAreReported(t *testing.T) {
 	var out bytes.Buffer
 	if err := Run(ctx, c, "s", 5, &out); err == nil || !strings.Contains(err.Error(), "console output of "+idA) || out.Len() != 0 {
 		t.Errorf("action 500: err=%v out=%q", err, out.String())
+	}
+}
+
+// The filter Nova receives is a regexp: it must be anchored and the dot of a
+// name must not match another character. The client-side exact comparison
+// would hide a missing anchor in the result, so the filter itself is asserted,
+// and the fake applies it as a real regexp.
+func TestNameFilterIsAnchoredAndQuoted(t *testing.T) {
+	f, c := newFake(t, map[string]string{idA: "a.b", idB: "aXb"}, "")
+	id, err := Resolve(context.Background(), c, "a.b")
+	if err != nil || id != idA {
+		t.Fatalf("id=%q err=%v", id, err)
+	}
+	if len(f.filters) != 1 || f.filters[0] != `^a\.b$` {
+		t.Fatalf("filters=%q", f.filters)
+	}
+	re := regexp.MustCompile(f.filters[0])
+	if re.MatchString("aXb") || re.MatchString("xa.by") {
+		t.Fatalf("filter %q matches another name", f.filters[0])
 	}
 }
 

@@ -26,6 +26,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -134,6 +135,23 @@ func Run(ctx context.Context, c *gophercloud.ServiceClient, name string, lines i
 	return err
 }
 
+// MaxErrorBytes caps an error text before it is printed.
+const MaxErrorBytes = 2048
+
+// ErrorText returns err as text safe to print: API error bodies carry
+// server-controlled text, so it is sanitised and cut to MaxErrorBytes.
+func ErrorText(err error) string {
+	s := Sanitize(err.Error())
+	if len(s) > MaxErrorBytes {
+		s = s[:MaxErrorBytes]
+		for len(s) > 0 && !utf8.ValidString(s) {
+			s = s[:len(s)-1]
+		}
+		s += "...[truncated]"
+	}
+	return s
+}
+
 // Tail keeps the last lines lines of s, then the last maxBytes bytes (cut at a
 // rune boundary). The result ends with a newline unless it is empty.
 func Tail(s string, lines, maxBytes int) string {
@@ -167,7 +185,11 @@ func Sanitize(s string) string {
 		c := s[i]
 		switch {
 		case c == 0x1b:
-			i = skipEscape(s, i)
+			var unterminated bool
+			i, unterminated = skipEscape(s, i)
+			if unterminated {
+				b.WriteString(UnterminatedMarker)
+			}
 			continue
 		case c == '\r':
 			i++
@@ -192,7 +214,7 @@ func Sanitize(s string) string {
 			b.WriteRune(utf8.RuneError)
 		case r >= 0x80 && r <= 0x9f:
 			fmt.Fprintf(&b, "\\u%04x", r)
-		case (r >= 0x202a && r <= 0x202e) || (r >= 0x2066 && r <= 0x2069) || r == 0x200e || r == 0x200f || r == 0x061c:
+		case unicode.Is(unicode.Cf, r): // bidi controls, zero-width, tags...
 			fmt.Fprintf(&b, "\\u%04x", r)
 		default:
 			b.WriteRune(r)
@@ -201,12 +223,18 @@ func Sanitize(s string) string {
 	return b.String()
 }
 
-// skipEscape returns the index after the escape sequence starting at s[i].
-// An unterminated string sequence swallows the rest of the text.
-func skipEscape(s string, i int) int {
+// UnterminatedMarker replaces a string escape (OSC, DCS, SOS, PM, APC) that
+// ends at a line feed or at the end of the text instead of BEL or ST.
+const UnterminatedMarker = "[unterminated escape]"
+
+// skipEscape returns the index after the escape sequence starting at s[i], and
+// whether it was a string escape that had no BEL or ST terminator. A string
+// escape ends at BEL, ST (ESC \) or the next LF, whichever comes first; the LF
+// is not consumed, so the lines after it survive.
+func skipEscape(s string, i int) (int, bool) {
 	i++
 	if i >= len(s) {
-		return i
+		return i, false
 	}
 	switch s[i] {
 	case '[': // CSI: parameters 0x30-0x3f, intermediates 0x20-0x2f, final 0x40-0x7e
@@ -217,26 +245,31 @@ func skipEscape(s string, i int) int {
 		if i < len(s) && s[i] >= 0x40 && s[i] <= 0x7e {
 			i++
 		}
-		return i
-	case ']', 'P', 'X', '^', '_': // OSC, DCS, SOS, PM, APC: end at BEL or ST
+		return i, false
+	case ']', 'P', 'X', '^', '_': // OSC, DCS, SOS, PM, APC: end at BEL, ST or LF
 		i++
 		for i < len(s) {
 			if s[i] == 0x07 {
-				return i + 1
+				return i + 1, false
 			}
 			if s[i] == 0x1b && i+1 < len(s) && s[i+1] == '\\' {
-				return i + 2
+				return i + 2, false
+			}
+			if s[i] == '\n' {
+				return i, true
 			}
 			i++
 		}
-		return i
+		return i, true
 	}
-	// Two-byte escape, with any intermediates (0x20-0x2f) first.
+	// Two-byte escape, with any intermediates (0x20-0x2f) first. Its final
+	// byte is 0x30-0x7e: anything else (LF, another control, DEL, a UTF-8
+	// byte) is not part of it and is processed normally.
 	for i < len(s) && s[i] >= 0x20 && s[i] <= 0x2f {
 		i++
 	}
-	if i < len(s) {
+	if i < len(s) && s[i] >= 0x30 && s[i] <= 0x7e {
 		i++
 	}
-	return i
+	return i, false
 }

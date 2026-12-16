@@ -74,8 +74,14 @@ Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=�
 `garm:runner:rm NAME=…`, `garm:logs SINCE='1 hour ago'`, `cloud:quota`,
 `cloud:inventory`, `cloud:console NAME=<server name or id> [LINES=200]`
 (read-only: the tail of the Nova console log of one server, to see where a
-runner stops booting; refuses an unknown or ambiguous name and `LINES` above
-2000, and strips terminal escapes from the guest's text). `cloud:volume:delete ID=…` is always a dry run; the deletion
+runner stops booting; refuses an unknown or ambiguous name, a `NAME` outside
+`[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, and strips terminal
+escapes and invisible format characters from the guest's text). Unlike the
+osvm tasks it needs a Go toolchain. Known limits: the response body is not
+capped client-side (Nova bounds it through `length`), and sanitising can expand
+the text before the byte cap applies, by up to about 8x in the worst case (the
+3 bytes `ESC P LF` become a 21-byte marker plus the newline).
+`cloud:volume:delete ID=…` is always a dry run; the deletion
 is the separate task `cloud:volume:delete:confirm ID=…`, so no variable can turn
 one into the other.
 
