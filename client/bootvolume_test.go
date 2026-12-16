@@ -147,6 +147,23 @@ func TestBootVolumeFailuresDiscardTheVolume(t *testing.T) {
 	}
 }
 
+// A volume whose lock someone else holds is not ours to wait on: the create
+// refuses, discards the volume and never reaches Nova.
+func TestBootVolumeRefusesWhenTheLockIsHeld(t *testing.T) {
+	f := &fakeCloud{}
+	cli := setupOfflineCloud(t, f)
+	held, err := lockVolume(OfflineLockDir, offVolID)
+	require.NoError(t, err)
+	t.Cleanup(held.Release)
+
+	_, err = cli.CreateServerFromOwnVolume(context.Background(),
+		servers.CreateOpts{Name: "garm-abc123", FlavorRef: "fl"}, bootSpec())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to lock volume")
+	assert.Equal(t, -1, f.index("create-server"))
+	assert.GreaterOrEqual(t, f.index("delete-volume"), 0, "%v", f.log())
+}
+
 // The incident: the volume stays in "creating" past the wait. It cannot be
 // deleted; it is logged and left to the garbage collector.
 func TestBootVolumeStuckCreatingIsLeftAndLogged(t *testing.T) {

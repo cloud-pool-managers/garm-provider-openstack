@@ -104,3 +104,25 @@ func TestOwnBootVolumeFallsBackWithoutAUsableLockDir(t *testing.T) {
 	_, ok := p.ownBootVolume(context.Background(), bootSpecFixture(), images.Image{ID: "img"})
 	assert.False(t, ok)
 }
+
+// CreateInstance takes the provider-created volume path and reports its
+// failure; the fake Nova refuses every volume create.
+func TestCreateInstanceOwnBootVolumeReportsFailure(t *testing.T) {
+	p, _, writes := offlineProvider(t, config.Config{ProviderServerID: "11111111-2222-3333-4444-555555555555"})
+	data := snapshotTestData(`{
+		"network_id": "542b68dd-4b3d-459d-8531-34d5e779d4d6",
+		"boot_from_volume": true,
+		"boot_source_snapshot_id": "` + testSnapshotID + `"
+	}`)
+	old := DefaultToolFetch
+	DefaultToolFetch = func(params.OSType, params.OSArch, []params.RunnerApplicationDownload) (params.RunnerApplicationDownload, error) {
+		return data.Tools[0], nil
+	}
+	t.Cleanup(func() { DefaultToolFetch = old })
+
+	_, err := p.CreateInstance(context.Background(), data)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to create server")
+	assert.Contains(t, err.Error(), "failed to create boot volume")
+	assert.Positive(t, *writes, "the provider-created volume path was taken")
+}
