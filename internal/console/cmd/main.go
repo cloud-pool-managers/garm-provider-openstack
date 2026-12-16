@@ -27,6 +27,8 @@ import (
 	"os"
 	"time"
 
+	"github.com/gophercloud/gophercloud/v2"
+	"github.com/gophercloud/gophercloud/v2/openstack"
 	"github.com/gophercloud/utils/v2/openstack/clientconfig"
 
 	"github.com/cloudbase/garm-provider-openstack/internal/console"
@@ -45,7 +47,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	c, err := clientconfig.NewServiceClient(ctx, "compute", &clientconfig.ClientOpts{Cloud: *cloud})
+	c, err := connect(ctx, *cloud)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "console: compute client:", console.ErrorText(err))
 		os.Exit(1)
@@ -54,6 +56,25 @@ func main() {
 		fmt.Fprintln(os.Stderr, "console:", console.ErrorText(err))
 		os.Exit(1)
 	}
+}
+
+// connect authenticates exactly as osvm does (fleettools cmd/osvm/main.go:517):
+// clientconfig.AuthenticatedClient, then openstack.NewComputeV2. Unlike
+// clientconfig.NewServiceClient (requests.go:807, which calls PrepareTLSConfig at
+// :843 and so reads the entry's cacert file), it does not load a CA file: a
+// clouds.yaml entry whose cacert path is missing does not stop the client. TLS
+// verification stays on; nothing here can turn it off.
+func connect(ctx context.Context, cloud string) (*gophercloud.ServiceClient, error) {
+	opts := &clientconfig.ClientOpts{Cloud: cloud}
+	pc, err := clientconfig.AuthenticatedClient(ctx, opts)
+	if err != nil {
+		return nil, err
+	}
+	eo := gophercloud.EndpointOpts{}
+	if entry, err := clientconfig.GetCloudFromYAML(opts); err == nil {
+		eo.Region = entry.RegionName
+	}
+	return openstack.NewComputeV2(pc, eo)
 }
 
 func check(cloud, name string, lines int) error {

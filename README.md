@@ -75,10 +75,16 @@ Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=�
 `cloud:inventory`, `cloud:console NAME=<server name or id> [LINES=200]`
 (read-only: the tail of the Nova console log of one server, to see where a
 runner stops booting; refuses an unknown or ambiguous name, a `NAME` outside
-`[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, and strips terminal
-escapes and invisible format characters from the guest's text). Unlike the
-osvm tasks it needs a Go toolchain. Known limits: the response body is not
-capped client-side (Nova bounds it through `length`), and sanitising can expand
+`[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, strips terminal
+escapes from the guest's text and shows invisible format characters (Unicode
+Cf) escaped as `\uNNNN`). It authenticates like `osvm` (`AuthenticatedClient`),
+so a `cacert` path that does not exist in `clouds.yaml` does not stop it, and
+TLS verification is never turned off. Unlike the osvm tasks it needs a Go
+toolchain. A Windows guest boots on VGA, not on the serial console, so the
+console log of a `garm-win` runner shows little or nothing; read its screen with
+`osvm screen-timeline --server <name>` (fleettools). Known limits: the response
+body is not capped client-side (Nova's `length` counts lines, so it does not
+bound the byte size), and sanitising can expand
 the text before the byte cap applies, by up to about 8x in the worst case (the
 3 bytes `ESC P LF` become a 21-byte marker plus the newline).
 `cloud:volume:delete ID=…` is always a dry run; the deletion
