@@ -358,6 +358,13 @@ func (m *machineSpec) ComposeUserData() ([]byte, error) {
 	bootstrapParams.UserDataOptions.DisableUpdatesOnBoot = m.DisableUpdates
 	bootstrapParams.UserDataOptions.ExtraPackages = m.ExtraPackages
 	bootstrapParams.UserDataOptions.EnableBootDebug = m.BootstrapParams.UserDataOptions.EnableBootDebug
+	if bootstrapParams.OSType == params.Linux {
+		specs, err := withTokenSafeInstallTemplate(bootstrapParams, m.Tools)
+		if err != nil {
+			return nil, fmt.Errorf("failed to prepare the runner install template: %w", err)
+		}
+		bootstrapParams.ExtraSpecs = specs
+	}
 	switch m.BootstrapParams.OSType {
 	case params.Linux, params.Windows:
 		udata, err := cloudconfig.GetCloudConfig(bootstrapParams, m.Tools, bootstrapParams.Name)

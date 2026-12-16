@@ -30,13 +30,28 @@ templates.
 What this guarantees: the GitHub registration token and the Windows logon password are never on a
 command line, because a non-JIT bootstrap is refused.
 
+### Tokens stay off the command line and out of the boot log (Linux)
+
+The upstream Linux template (`garm-provider-common` v0.1.10, `cloudconfig/templates.go`) passes the
+instance bearer token and the `TempDownloadToken` in `curl -H` arguments, and `enable_boot_debug`
+(`set -x`) writes them to the console log. The provider therefore renders its own JIT-only
+adapted copy of that template (`provider/runner_template.go`, Apache 2.0 notice kept) through the
+`runner_install_template` extra spec. Each token is written from a quoted heredoc into a `0600`
+file in a private `mktemp -d` directory, `curl` reads it with `-K` (`header = "Authorization: ..."`),
+`set -x` is only switched on after the files exist, and an `EXIT` trap removes them. The tokens
+must match `[A-Za-z0-9._~+/=-]*`, otherwise the provider refuses to create the instance.
+A pool that sets its own `runner_install_template` extra spec keeps it, and then its safety is
+the operator's.
+
+`curl -K` (`--config`) is used rather than `curl -H @file` because the latter needs curl 7.55.0 (curl
+man page, `-H, --header`: "added in 7.55.0"), which would exclude older distribution images.
+
 ### Known limitation
 
-On Linux the vendored templates (`garm-provider-common` v0.1.10, `cloudconfig/templates.go`) still
-pass the instance bearer token in `curl -H` arguments (lines 37, 49, 63 and 121, the last one
-inside the JIT branch) and the `TempDownloadToken` too (lines 85-86). With `enable_boot_debug`,
-`set -x` also writes them to the boot log. That instance token is already readable from the
-metadata/user data of the instance, and it is not the GitHub registration token.
+The instance token remains in the instance user data (so in the metadata service) and in
+`/install_runner.sh` until cloud-init removes it; it is not the GitHub registration token. It is
+passed to `curl` only through files, but a local user able to read the runner user's `0600` files
+(the runner user itself, root) can still read it during the install.
 
 ## Build
 
