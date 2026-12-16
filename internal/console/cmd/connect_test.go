@@ -169,6 +169,20 @@ func TestConnectUsesAnExistingCACert(t *testing.T) {
 	}
 }
 
+// GetCloudFromYAML sets Verify to true when the entry has none
+// (requests.go:307-310) and the entry overrides OS_INSECURE (:797-801), so
+// OS_INSECURE alone must not turn verification off.
+func TestConnectOSInsecureDoesNotDisableVerification(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, true)
+	cloudsYAML(t, ks.URL, "")
+	t.Setenv("OS_INSECURE", "true")
+	_, err := connect(context.Background(), "c", &bytes.Buffer{})
+	if err == nil || !strings.Contains(err.Error(), "certificate") {
+		t.Fatalf("err = %v, want a certificate verification error", err)
+	}
+}
+
 func TestConnectUsesAnExistingEnvCACert(t *testing.T) {
 	clearOS(t)
 	ks := fakeCloud(t, true)
@@ -199,17 +213,18 @@ func home(t *testing.T) string {
 func TestConnectUsesAnExistingTildeCACert(t *testing.T) {
 	clearOS(t)
 	ks := fakeCloud(t, true)
-	// gophercloud resolves ~ with user.Current, which does not follow $HOME,
-	// so the CA lives in a scratch directory of the real home directory.
-	h, err := homeDir()
-	if err != nil {
-		t.Skip("no home directory:", err)
+	// gophercloud resolves ~ with user.Current, which follows $HOME only on
+	// some systems (not with cgo on darwin); skip where it does not, rather
+	// than write in the real home directory.
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	if u, err := user.Current(); err != nil || u.HomeDir != h {
+		t.Skip("user.Current does not follow $HOME here")
 	}
-	dir, err := os.MkdirTemp(h, ".console-test-")
-	if err != nil {
-		t.Skip("home directory not writable:", err)
+	dir := filepath.Join(h, "scratch")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
 	b, err := os.ReadFile(writeCA(t, ks))
 	if err != nil {
 		t.Fatal(err)

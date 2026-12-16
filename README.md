@@ -82,10 +82,11 @@ Cf) escaped as `\uNNNN`). It builds its compute client with gophercloud's
 entry's `region_name`), the endpoint interface, `verify`, the client certificate
 and an existing `cacert` (entry or `OS_CACERT`; `~/` is expanded, and inline PEM
 text is accepted, as gophercloud does) keep their usual meaning. For
-verification, `OS_INSECURE` (any Go boolean) turns it off only when the entry has
-no `verify` key; a `verify` key in the entry, true or false, wins over it
-(vendored `clientconfig/requests.go:788-801`); the task adds no switch of its
-own. One case differs: a `cacert` file that does not exist, whether it comes from
+verification, `OS_INSECURE` never turns it off for a `clouds.yaml` entry:
+clientconfig sets `verify` to true when the entry has none (vendored
+`clientconfig/requests.go:307-310`) and the entry's `verify` always overrides
+`OS_INSECURE` (`:797-801`). Only `verify: false` in the entry disables
+verification; the task adds no switch of its own. One case differs: a `cacert` file that does not exist, whether it comes from
 `clouds.yaml`, `secure.yaml`, `clouds-public.yaml` or `OS_CACERT`, is ignored
 with one warning on stderr (`console: warning: cacert <path> not found; ignoring
 it`); verification stays on, against `OS_CACERT` if that file exists, else the
