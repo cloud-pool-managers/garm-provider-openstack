@@ -24,8 +24,19 @@ Why: for a non-JIT bootstrap, the user data rendered by `garm-provider-common` r
 --windowslogonpassword ...` (Windows). That puts the GitHub registration token and the Windows
 logon password on a command line, where any local user can read them in the process table, and
 where they can end up in the boot log. The JIT templates fetch the runner credentials from the
-GARM metadata service instead and never pass a secret as an argument. We enforce this in the
-provider rather than patching the vendored templates.
+GARM metadata service instead. We enforce this in the provider rather than patching the vendored
+templates.
+
+What this guarantees: the GitHub registration token and the Windows logon password are never on a
+command line, because a non-JIT bootstrap is refused.
+
+### Known limitation
+
+On Linux the vendored templates (`garm-provider-common` v0.1.10, `cloudconfig/templates.go`) still
+pass the instance bearer token in `curl -H` arguments (lines 37, 49, 63 and 121, the last one
+inside the JIT branch) and the `TempDownloadToken` too (lines 85-86). With `enable_boot_debug`,
+`set -x` also writes them to the boot log. That instance token is already readable from the
+metadata/user data of the instance, and it is not the GitHub registration token.
 
 ## Build
 
