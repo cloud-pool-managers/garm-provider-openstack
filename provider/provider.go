@@ -19,6 +19,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+
+	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
 
 	execution "github.com/cloudbase/garm-provider-common/execution/v0.1.0"
 	"github.com/cloudbase/garm-provider-common/params"
@@ -219,6 +222,11 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
 		}
+	} else if own, ok := a.ownBootVolume(ctx, spec, *image); ok {
+		srv, err = a.cli.CreateServerFromOwnVolume(ctx, srvCreateOpts, own, client.WithActiveTimeout(spec.CreateTimeout))
+		if err != nil {
+			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
+		}
 	} else {
 		createOption, err := spec.GetBootFromVolumeOpts(srvCreateOpts)
 		if err != nil {
@@ -230,6 +238,38 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 		}
 	}
 	return openstackServerToInstance(srv), nil
+}
+
+// ownBootVolume returns the spec of the boot volume this provider creates
+// itself (tagged, so the garbage collector can find it if it leaks). It
+// reports false when the GARM host's server id is unknown: the volume could
+// not be stamped, so the create falls back to the volume Nova builds.
+func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec, img images.Image) (client.BootVolumeSpec, bool) {
+	if err := client.CheckBootLocks(); err != nil {
+		log.Printf("garm-provider-openstack: boot volume not tagged, falling back to a volume created by Nova: %v", err)
+		return client.BootVolumeSpec{}, false
+	}
+	hostID, err := client.OwnServerID(ctx, a.cfg.ProviderServerID, a.cfg.MetadataURL)
+	if err != nil {
+		log.Printf("garm-provider-openstack: boot volume not tagged, falling back to a volume created by Nova: %v", err)
+		return client.BootVolumeSpec{}, false
+	}
+	own := client.BootVolumeSpec{
+		RunnerName:       spec.BootstrapParams.Name,
+		SnapshotID:       spec.BootSourceSnapshotID,
+		VolumeType:       spec.StorageBackend,
+		Metadata:         spec.Properties,
+		ProviderServerID: hostID,
+		VolumeTimeout:    spec.CreateTimeout,
+		Timeout:          spec.CreateTimeout,
+	}
+	if own.SnapshotID == "" {
+		own.ImageID = img.ID
+	}
+	if own.SnapshotID == "" || spec.bootDiskSizeSet {
+		own.SizeGB = int(spec.BootDiskSize)
+	}
+	return own, true
 }
 
 // Delete instance will delete the instance in a provider.

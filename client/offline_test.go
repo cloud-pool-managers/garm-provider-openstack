@@ -70,6 +70,9 @@ type fakeCloud struct {
 	failServerDelete bool              // server deletion answers 500
 	listQueries      []string          // raw query of every GET /volumes/detail
 	extraLeftovers   int               // additional old tagged available volumes in the listing
+	volImageID       string            // imageRef of the last volume create request
+	volReqSize       int               // size of the last volume create request
+	onCreateServer   func()            // runs while a server create is handled
 }
 
 func (f *fakeCloud) add(e string) {
@@ -123,10 +126,13 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 				Name       string            `json:"name"`
 				SnapshotID string            `json:"snapshot_id"`
 				Metadata   map[string]string `json:"metadata"`
+				ImageID    string            `json:"imageRef"`
+				Size       int               `json:"size"`
 			} `json:"volume"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&req)
 		f.mu.Lock()
+		f.volImageID, f.volReqSize = req.Volume.ImageID, req.Volume.Size
 		if f.failCreate {
 			f.events = append(f.events, "create-volume-refused")
 			f.mu.Unlock()
@@ -238,6 +244,9 @@ func setupOfflineCloud(t *testing.T, f *fakeCloud) *OpenstackClient {
 		defer f.mu.Unlock()
 		f.events = append(f.events, "create-server")
 		f.srvBody = body
+		if f.onCreateServer != nil {
+			f.onCreateServer()
+		}
 		if f.failServer {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
