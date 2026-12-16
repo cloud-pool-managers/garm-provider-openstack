@@ -40,6 +40,8 @@ func snapshotTestData(extraSpecs string) params.BootstrapInstance {
 		Flavor:        "m1.small",
 		Image:         "win-2022",
 		PoolID:        "test-pool",
+		// The provider refuses non-JIT bootstraps (token on a command line).
+		JitConfigEnabled: true,
 		Tools: []params.RunnerApplicationDownload{
 			{
 				OS:                Ptr("win"),

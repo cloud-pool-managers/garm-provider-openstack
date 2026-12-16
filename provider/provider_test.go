@@ -125,12 +125,13 @@ func TestCreateInstance(t *testing.T) {
 	mockCli := client.NewTestOpenStackClient(serviceClient, "my-controller-id")
 	provider.cli = mockCli
 	data := params.BootstrapInstance{
-		Name:          "test-instance",
-		InstanceToken: "test-token",
-		OSArch:        params.Amd64,
-		OSType:        params.Linux,
-		Flavor:        "m1.micro",
-		Image:         "ubuntu-20.04",
+		Name:             "test-instance",
+		InstanceToken:    "test-token",
+		OSArch:           params.Amd64,
+		OSType:           params.Linux,
+		Flavor:           "m1.micro",
+		Image:            "ubuntu-20.04",
+		JitConfigEnabled: true,
 		Tools: []params.RunnerApplicationDownload{
 			{
 				OS:                Ptr("linux"),

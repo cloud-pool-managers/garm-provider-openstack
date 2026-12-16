@@ -144,6 +144,9 @@ func openstackServerToInstance(srv client.ServerWithExt) params.ProviderInstance
 
 // CreateInstance creates a new compute instance in the provider.
 func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams params.BootstrapInstance) (params.ProviderInstance, error) {
+	if err := requireJIT(bootstrapParams); err != nil {
+		return params.ProviderInstance{}, err
+	}
 	spec, err := NewMachineSpec(bootstrapParams, a.cfg, a.controllerID)
 	if err != nil {
 		return params.ProviderInstance{}, fmt.Errorf("failed to build machine spec: %w", err)
