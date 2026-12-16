@@ -1,0 +1,158 @@
+// Copyright 2026 cloud-pool-managers
+//
+//    Licensed under the Apache License, Version 2.0 (the "License"); you may
+//    not use this file except in compliance with the License. You may obtain
+//    a copy of the License at
+//
+//         http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+//    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+//    License for the specific language governing permissions and limitations
+//    under the License.
+
+// Package gccmd implements the GarbageCollect command that GARM sends to an
+// external provider: the runner names GARM still knows arrive on stdin and the
+// volumes this provider leaked are reaped.
+package gccmd
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	"github.com/cloudbase/garm-provider-openstack/client"
+	"github.com/cloudbase/garm-provider-openstack/config"
+)
+
+const (
+	// Command is the value of GARM_COMMAND that selects this package.
+	Command = "GarbageCollect"
+	// DryRunEnv, set to 1, lists what would be reaped and deletes nothing.
+	DryRunEnv = "GARM_PROVIDER_GC_DRY_RUN"
+
+	// MaxStdin bounds the request read from stdin.
+	MaxStdin = 1 << 20
+	// MaxKnown bounds the number of runner names in a request.
+	MaxKnown = 50000
+	// MaxName bounds the length of one runner name.
+	MaxName = 256
+)
+
+// Request is the stdin of the command.
+type Request struct {
+	KnownInstances []string `json:"known_instances"`
+}
+
+// ParseRequest decodes and validates the stdin of the command. Anything but a
+// single JSON object with a known_instances array is refused: with a missing
+// list every volume would look unknown.
+func ParseRequest(r io.Reader) (Request, error) {
+	if r == nil {
+		return Request{}, errors.New("no stdin")
+	}
+	data, err := io.ReadAll(io.LimitReader(r, MaxStdin+1))
+	if err != nil {
+		return Request{}, fmt.Errorf("failed to read stdin: %w", err)
+	}
+	if len(data) > MaxStdin {
+		return Request{}, fmt.Errorf("stdin is larger than %d bytes", MaxStdin)
+	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return Request{}, errors.New("stdin is empty")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	var req Request
+	if err := dec.Decode(&req); err != nil {
+		return Request{}, fmt.Errorf("invalid stdin: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Request{}, errors.New("invalid stdin: trailing data")
+	}
+	if req.KnownInstances == nil {
+		return Request{}, errors.New("invalid stdin: known_instances is missing or null")
+	}
+	if len(req.KnownInstances) > MaxKnown {
+		return Request{}, fmt.Errorf("invalid stdin: more than %d known instances", MaxKnown)
+	}
+	for _, n := range req.KnownInstances {
+		if n == "" || len(n) > MaxName {
+			return Request{}, errors.New("invalid stdin: a known instance name is empty or too long")
+		}
+	}
+	return req, nil
+}
+
+// Collector is what Run needs from the OpenStack side.
+type Collector interface {
+	GarbageCollect(ctx context.Context, opts client.GCOptions) (client.GCResult, error)
+}
+
+// Setup builds the collector and finds the id of this GARM host.
+type Setup func(ctx context.Context, configFile, controllerID string) (Collector, string, error)
+
+// OpenStackSetup is the production Setup.
+func OpenStackSetup(ctx context.Context, configFile, controllerID string) (Collector, string, error) {
+	conf, err := config.NewConfig(configFile)
+	if err != nil {
+		return nil, "", fmt.Errorf("error loading config: %w", err)
+	}
+	cli, err := client.NewClient(ctx, conf, controllerID)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to get client: %w", err)
+	}
+	host, err := client.OwnServerID(ctx, conf.ProviderServerID, conf.MetadataURL)
+	if err != nil {
+		return nil, "", fmt.Errorf("cannot name the GARM host server (set provider_server_id): %w", err)
+	}
+	return cli, host, nil
+}
+
+// Run executes one GarbageCollect pass. getenv reads the environment, stdin
+// and stdout are the command's. It returns an error (so a non-zero exit) when
+// the request is unusable or the pass failed; the request is validated before
+// anything touches OpenStack, so a bad request reaps nothing. The result is
+// written to stdout whenever the pass ran, even if some deletes failed.
+func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdout io.Writer, setup Setup) error {
+	configFile := getenv("GARM_PROVIDER_CONFIG_FILE")
+	controllerID := getenv("GARM_CONTROLLER_ID")
+	if configFile == "" {
+		return errors.New("GARM_PROVIDER_CONFIG_FILE is not set")
+	}
+	if controllerID == "" {
+		return errors.New("GARM_CONTROLLER_ID is not set")
+	}
+	req, err := ParseRequest(stdin)
+	if err != nil {
+		return err
+	}
+	known := make(map[string]struct{}, len(req.KnownInstances))
+	for _, n := range req.KnownInstances {
+		known[n] = struct{}{}
+	}
+	col, host, err := setup(ctx, configFile, controllerID)
+	if err != nil {
+		return err
+	}
+	res, gcErr := col.GarbageCollect(ctx, client.GCOptions{
+		HostServerID: host,
+		Known:        known,
+		DryRun:       strings.TrimSpace(getenv(DryRunEnv)) == "1",
+	})
+	if res.Reaped == nil {
+		res.Reaped = []client.GCReaped{}
+	}
+	if gcErr != nil && len(res.Reaped) == 0 && res.Skipped == 0 {
+		return gcErr
+	}
+	if err := json.NewEncoder(stdout).Encode(res); err != nil {
+		return fmt.Errorf("failed to write the result: %w", err)
+	}
+	return gcErr
+}

@@ -25,6 +25,7 @@ import (
 	"github.com/cloudbase/garm-provider-common/execution"
 	commonExecution "github.com/cloudbase/garm-provider-common/execution/common"
 
+	"github.com/cloudbase/garm-provider-openstack/internal/gccmd"
 	"github.com/cloudbase/garm-provider-openstack/provider"
 )
 
@@ -36,6 +37,16 @@ var signals = []os.Signal{
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
+
+	// GarbageCollect is not part of garm-provider-common's command set; it is
+	// answered here, before the dispatcher, and needs no GARM_POOL_ID.
+	if os.Getenv("GARM_COMMAND") == gccmd.Command {
+		if err := gccmd.Run(ctx, os.Getenv, os.Stdin, os.Stdout, gccmd.OpenStackSetup); err != nil {
+			fmt.Fprintf(os.Stderr, "failed to run command: %s\n", err)
+			os.Exit(1)
+		}
+		return
+	}
 
 	executionEnv, err := execution.GetEnvironment()
 	if err != nil {

@@ -1,0 +1,201 @@
+// Copyright 2026 cloud-pool-managers
+//
+//    Licensed under the Apache License, Version 2.0 (the "License"); you may
+//    not use this file except in compliance with the License. You may obtain
+//    a copy of the License at
+//
+//         http://www.apache.org/licenses/LICENSE-2.0
+//
+//    Unless required by applicable law or agreed to in writing, software
+//    distributed under the License is distributed on an "AS IS" BASIS, WITHOUT
+//    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+//    License for the specific language governing permissions and limitations
+//    under the License.
+
+package client
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
+)
+
+const (
+	// MaxGCReapPerCall bounds the volumes one GarbageCollect call deletes.
+	MaxGCReapPerCall = 10
+
+	// gcMinAgeFloor is the youngest age at which a boot volume is ever reaped.
+	gcMinAgeFloor = 30 * time.Minute
+	// gcAgeMargin is added to twice the stamped create timeout.
+	gcAgeMargin = 15 * time.Minute
+	// gcMaxStampedTimeout caps the create timeout read from the volume: anyone
+	// in the project can write metadata, so the stamp must not push the floor
+	// out forever (nor, read as negative, pull it in).
+	gcMaxStampedTimeout = 24 * time.Hour
+)
+
+// GCOptions configures one GarbageCollect pass.
+type GCOptions struct {
+	// HostServerID is the Nova server id of this GARM host; only volumes
+	// stamped with it are considered.
+	HostServerID string
+	// Known holds the runner names GARM still knows; a volume of one of them
+	// is never reaped.
+	Known map[string]struct{}
+	// DryRun lists what would be reaped and deletes nothing.
+	DryRun bool
+	// Now overrides the clock (tests).
+	Now func() time.Time
+}
+
+// GCReaped describes one reaped (or, in a dry run, reapable) resource.
+type GCReaped struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Reason string `json:"reason"`
+}
+
+// GCResult is the answer of a GarbageCollect pass.
+type GCResult struct {
+	Reaped []GCReaped `json:"reaped"`
+	// Skipped counts the volumes stamped for this host, of a runner GARM does
+	// not know, that were left alone (state, age, lock or the per-call bound).
+	Skipped int `json:"skipped"`
+}
+
+// gcTag returns the runner name and the host stamp of a volume tagged by this
+// provider, and which tag it is. A volume with neither tag is not ours.
+func gcTag(v volumes.Volume) (name, host string, boot, tagged bool) {
+	if n, ok := v.Metadata[BootMetadataKey]; ok {
+		return n, v.Metadata[BootHostKey], true, true
+	}
+	if n, ok := v.Metadata[OfflineMetadataKey]; ok {
+		return n, v.Metadata[OfflineHostKey], false, true
+	}
+	return "", "", false, false
+}
+
+// gcAgeFloor is the youngest age at which v may be reaped.
+func gcAgeFloor(v volumes.Volume, boot bool) time.Duration {
+	if !boot {
+		return offlineAgeFloor(DefaultVolumeTimeout, DefaultAttachTimeout)
+	}
+	floor := gcMinAgeFloor
+	if secs, err := strconv.ParseInt(v.Metadata[BootTimeoutKey], 10, 64); err == nil && secs > 0 {
+		t := time.Duration(secs) * time.Second
+		if secs > int64(gcMaxStampedTimeout/time.Second) {
+			t = gcMaxStampedTimeout
+		}
+		if f := 2*t + gcAgeMargin; f > floor {
+			floor = f
+		}
+	}
+	return floor
+}
+
+// gcCreated is the creation time of v: the stamp when it parses, otherwise
+// the one Cinder reports.
+func gcCreated(v volumes.Volume, boot bool) time.Time {
+	key := OfflineCreatedKey
+	if boot {
+		key = BootCreatedKey
+	}
+	if t, err := time.Parse(time.RFC3339, v.Metadata[key]); err == nil {
+		return t
+	}
+	return v.CreatedAt
+}
+
+// gcCandidate decides the tag, host and name rules. It reports whether v is a
+// volume of this host for a runner GARM does not know; everything else is
+// not ours (or is live) and is not even counted as skipped.
+func gcCandidate(v volumes.Volume, opts GCOptions) (boot, ok bool) {
+	name, host, boot, tagged := gcTag(v)
+	if !tagged || host == "" || host != opts.HostServerID {
+		return false, false
+	}
+	if _, known := opts.Known[name]; known {
+		return false, false
+	}
+	return boot, true
+}
+
+// gcDeletable reports whether the state and the age allow reaping v.
+func gcDeletable(v volumes.Volume, boot bool, now time.Time) bool {
+	if v.Status != "available" && !strings.HasPrefix(v.Status, "error") {
+		return false
+	}
+	if len(v.Attachments) > 0 {
+		return false
+	}
+	created := gcCreated(v, boot)
+	return !created.IsZero() && now.Sub(created) >= gcAgeFloor(v, boot)
+}
+
+// GarbageCollect deletes the boot and offline volumes this host leaked. A
+// volume is reaped only when it carries a garm-boot (or garm-offline) tag AND
+// a host stamp equal to opts.HostServerID, its runner is not in opts.Known, it
+// is available or in error with nothing attached, it is older than its age
+// floor, and its lock can be taken. Untagged volumes are never touched. At
+// most MaxGCReapPerCall volumes are handled per call.
+func (o *OpenstackClient) GarbageCollect(ctx context.Context, opts GCOptions) (GCResult, error) {
+	res := GCResult{Reaped: []GCReaped{}}
+	if opts.HostServerID == "" {
+		return res, errors.New("garbage collect: empty host server id")
+	}
+	if err := prepareLockDir(OfflineLockDir); err != nil {
+		return res, fmt.Errorf("garbage collect: %w", err)
+	}
+	pages, err := volumes.List(o.volume, volumes.ListOpts{}).AllPages(ctx)
+	var vols []volumes.Volume
+	if err == nil {
+		vols, err = volumes.ExtractVolumes(pages)
+	}
+	if err != nil {
+		return res, fmt.Errorf("garbage collect: failed to list volumes: %w", err)
+	}
+	now := time.Now()
+	if opts.Now != nil {
+		now = opts.Now()
+	}
+	var errs []error
+	for _, v := range vols {
+		boot, ok := gcCandidate(v, opts)
+		if !ok {
+			continue
+		}
+		if len(res.Reaped) >= MaxGCReapPerCall || !gcDeletable(v, boot, now) {
+			res.Skipped++
+			continue
+		}
+		lk, lerr := lockVolume(OfflineLockDir, v.ID)
+		if errors.Is(lerr, ErrVolumeLocked) {
+			res.Skipped++ // a create is working on it
+			continue
+		}
+		if lerr != nil {
+			errs = append(errs, lerr)
+			res.Skipped++
+			continue
+		}
+		name, _, _, _ := gcTag(v)
+		reason := fmt.Sprintf("orphan volume of unknown runner %q, %s, older than %s", name, v.Status, gcAgeFloor(v, boot))
+		if opts.DryRun {
+			reason = "dry-run: " + reason
+		} else if derr := o.discardVolume(ctx, v.ID, false); derr != nil {
+			errs = append(errs, derr)
+			res.Skipped++
+			lk.Release()
+			continue
+		}
+		lk.Release()
+		res.Reaped = append(res.Reaped, GCReaped{Kind: "volume", ID: v.ID, Name: name, Reason: reason})
+	}
+	return res, errors.Join(errs...)
+}
