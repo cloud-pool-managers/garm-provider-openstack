@@ -22,13 +22,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"time"
 
 	"github.com/gophercloud/gophercloud/v2"
-	"github.com/gophercloud/gophercloud/v2/openstack"
 	"github.com/gophercloud/utils/v2/openstack/clientconfig"
 
 	"github.com/cloudbase/garm-provider-openstack/internal/console"
@@ -47,7 +49,7 @@ func main() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	c, err := connect(ctx, *cloud)
+	c, err := connect(ctx, *cloud, os.Stderr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "console: compute client:", console.ErrorText(err))
 		os.Exit(1)
@@ -58,23 +60,64 @@ func main() {
 	}
 }
 
-// connect authenticates exactly as osvm does (fleettools cmd/osvm/main.go:517):
-// clientconfig.AuthenticatedClient, then openstack.NewComputeV2. Unlike
-// clientconfig.NewServiceClient (requests.go:807, which calls PrepareTLSConfig at
-// :843 and so reads the entry's cacert file), it does not load a CA file: a
-// clouds.yaml entry whose cacert path is missing does not stop the client. TLS
-// verification stays on; nothing here can turn it off.
-func connect(ctx context.Context, cloud string) (*gophercloud.ServiceClient, error) {
-	opts := &clientconfig.ClientOpts{Cloud: cloud}
-	pc, err := clientconfig.AuthenticatedClient(ctx, opts)
+// missingCA is a clientconfig.YAMLOptsBuilder (requests.go:89, used through
+// ClientOpts.YAMLOpts at :84 and GetCloudFromYAML :195-201) that blanks the
+// cacert path of every entry whose file does not exist, and says so once.
+type missingCA struct {
+	clientconfig.YAMLOpts
+	warn io.Writer
+	seen map[string]bool // clientconfig loads the file more than once
+}
+
+func (m missingCA) LoadCloudsYAML() (map[string]clientconfig.Cloud, error) {
+	clouds, err := m.YAMLOpts.LoadCloudsYAML()
 	if err != nil {
 		return nil, err
 	}
-	eo := gophercloud.EndpointOpts{}
-	if entry, err := clientconfig.GetCloudFromYAML(opts); err == nil {
-		eo.Region = entry.RegionName
+	for k, c := range clouds {
+		if c.CACertFile != "" && absent(c.CACertFile) {
+			if !m.seen[c.CACertFile] {
+				m.seen[c.CACertFile] = true
+				warnMissing(m.warn, c.CACertFile)
+			}
+			c.CACertFile = ""
+			clouds[k] = c
+		}
 	}
-	return openstack.NewComputeV2(pc, eo)
+	return clouds, nil
+}
+
+// absent reports a file that certainly does not exist; any other stat error
+// (permission, I/O) is left to clientconfig, which then fails.
+func absent(path string) bool {
+	_, err := os.Stat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+func warnMissing(w io.Writer, path string) {
+	fmt.Fprintf(w, "console: warning: cacert %s not found; using the system roots\n", console.ErrorText(errors.New(path)))
+}
+
+// connect builds the compute client with clientconfig.NewServiceClient, so the
+// region (OS_REGION_NAME, then the entry), the interface, verify, client
+// certificate and an existing cacert keep clientconfig's semantics. One case
+// differs: a cacert file (entry or OS_CACERT) that does not exist is dropped
+// with a warning on warn, and the system roots are used with verification on.
+// A cacert that exists but is unreadable or malformed still fails.
+//
+// OS_CACERT is read by clientconfig through os.Getenv (utils/v2/env), and an
+// entry's cacert overrides it (requests.go:757-763), so it cannot be blanked
+// from a hook. When it names a missing file it is unset in THIS process only
+// (a process environment is private to it; no other process sees the change).
+func connect(ctx context.Context, cloud string, warn io.Writer) (*gophercloud.ServiceClient, error) {
+	if p := os.Getenv("OS_CACERT"); p != "" && absent(p) {
+		warnMissing(warn, p)
+		_ = os.Unsetenv("OS_CACERT") // fails only for an invalid name, which this is not
+	}
+	return clientconfig.NewServiceClient(ctx, "compute", &clientconfig.ClientOpts{
+		Cloud:    cloud,
+		YAMLOpts: missingCA{warn: warn, seen: map[string]bool{}},
+	})
 }
 
 func check(cloud, name string, lines int) error {
