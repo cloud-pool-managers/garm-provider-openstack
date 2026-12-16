@@ -28,6 +28,9 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gophercloud/gophercloud/v2"
@@ -74,6 +77,28 @@ func (m missingCA) LoadCloudsYAML() (map[string]clientconfig.Cloud, error) {
 	if err != nil {
 		return nil, err
 	}
+	return m.blank(clouds), nil
+}
+
+// GetCloudFromYAML merges clouds-public.yaml (requests.go:247) and secure.yaml
+// (:266) after clouds.yaml, so a cacert may come from either.
+func (m missingCA) LoadSecureCloudsYAML() (map[string]clientconfig.Cloud, error) {
+	clouds, err := m.YAMLOpts.LoadSecureCloudsYAML()
+	if err != nil {
+		return nil, err
+	}
+	return m.blank(clouds), nil
+}
+
+func (m missingCA) LoadPublicCloudsYAML() (map[string]clientconfig.Cloud, error) {
+	clouds, err := m.YAMLOpts.LoadPublicCloudsYAML()
+	if err != nil {
+		return nil, err
+	}
+	return m.blank(clouds), nil
+}
+
+func (m missingCA) blank(clouds map[string]clientconfig.Cloud) map[string]clientconfig.Cloud {
 	for k, c := range clouds {
 		if c.CACertFile != "" && absent(c.CACertFile) {
 			if !m.seen[c.CACertFile] {
@@ -84,28 +109,55 @@ func (m missingCA) LoadCloudsYAML() (map[string]clientconfig.Cloud, error) {
 			clouds[k] = c
 		}
 	}
-	return clouds, nil
+	return clouds
 }
 
 // unsetenv is a seam so a test can force the failure of the unset.
 var unsetenv = os.Unsetenv
 
+var currentUser = user.Current
+
+// homeDir is a seam: os/user may read the passwd database, not $HOME.
+var homeDir = func() (string, error) {
+	u, err := currentUser()
+	if err != nil {
+		return "", err
+	}
+	return u.HomeDir, nil
+}
+
 // absent reports a file that certainly does not exist; any other stat error
-// (permission, I/O) is left to clientconfig, which then fails.
+// (permission, I/O) is left to clientconfig, which then fails. The path is
+// resolved as gophercloud's pathOrContents does (utils/v2/internal/util.go:
+// 90-102): "~" is the home directory, "~/x" is under it, "~x" stays literal.
+// A value that is not a file at all (inline PEM) fails Stat with an error
+// other than ErrNotExist, so it is not reported absent either.
 func absent(path string) bool {
+	if path[0] == '~' {
+		h, err := homeDir()
+		if err != nil {
+			return false
+		}
+		if len(path) == 1 {
+			path = h
+		} else if strings.HasPrefix(path, "~/") {
+			path = filepath.Join(h, path[2:])
+		}
+	}
 	_, err := os.Stat(path)
 	return errors.Is(err, fs.ErrNotExist)
 }
 
 func warnMissing(w io.Writer, path string) {
-	fmt.Fprintf(w, "console: warning: cacert %s not found; using the system roots\n", console.ErrorText(errors.New(path)))
+	fmt.Fprintf(w, "console: warning: cacert %s not found; ignoring it\n", console.ErrorText(errors.New(path)))
 }
 
 // connect builds the compute client with clientconfig.NewServiceClient, so the
 // region (OS_REGION_NAME, then the entry), the interface, verify, client
 // certificate and an existing cacert keep clientconfig's semantics. One case
 // differs: a cacert file (entry or OS_CACERT) that does not exist is dropped
-// with a warning on warn, and the system roots are used with verification on.
+// with a warning on warn, and verification stays on with whatever other CA
+// source remains (OS_CACERT, else the system roots).
 // A cacert that exists but is unreadable or malformed still fails.
 //
 // OS_CACERT is read by clientconfig through os.Getenv (utils/v2/env), and an

@@ -80,12 +80,16 @@ escapes from the guest's text and shows invisible format characters (Unicode
 Cf) escaped as `\uNNNN`). It builds its compute client with gophercloud's
 `clientconfig.NewServiceClient`: the region (`OS_REGION_NAME`, overridden by the
 entry's `region_name`), the endpoint interface, `verify`, the client certificate
-and an existing `cacert` (entry or `OS_CACERT`) keep their usual meaning, so
-`verify: false` (or `OS_INSECURE`) still turns verification off; the task adds
-no switch for it. One case differs: a `cacert` file that does not exist is
-ignored with one warning on stderr (`console: warning: cacert <path> not found;
-using the system roots`) and verification stays on against the system roots; a
-`cacert` that exists but is unreadable or malformed still fails. Unlike the osvm
+and an existing `cacert` (entry or `OS_CACERT`; `~/` is expanded, and inline PEM
+text is accepted, as gophercloud does) keep their usual meaning. For
+verification, `OS_INSECURE` (any Go boolean) turns it off only when the entry has
+no `verify` key; a `verify` key in the entry, true or false, wins over it
+(vendored `clientconfig/requests.go:788-801`); the task adds no switch of its
+own. One case differs: a `cacert` file that does not exist, whether it comes from
+`clouds.yaml`, `secure.yaml`, `clouds-public.yaml` or `OS_CACERT`, is ignored
+with one warning on stderr (`console: warning: cacert <path> not found; ignoring
+it`); verification stays on, against `OS_CACERT` if that file exists, else the
+system roots. A `cacert` that exists but is unreadable or malformed still fails. Unlike the osvm
 tasks it needs a Go toolchain. A Windows guest boots on VGA, not on the serial console, so the
 console log of a `garm-win` runner shows little or nothing; read its screen with
 `osvm screen-timeline --server <name>` (fleettools). Known limits: the response

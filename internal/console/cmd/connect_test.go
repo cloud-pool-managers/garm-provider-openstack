@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -119,7 +120,7 @@ func TestConnectMissingEntryCACertWarnsAndConnects(t *testing.T) {
 	if err != nil {
 		t.Fatalf("a missing cacert stopped the client: %v", err)
 	}
-	if want := "console: warning: cacert " + p + " not found; using the system roots\n"; w.String() != want {
+	if want := "console: warning: cacert " + p + " not found; ignoring it\n"; w.String() != want {
 		t.Fatalf("warning = %q, want exactly %q", w.String(), want)
 	}
 	if want := ks.URL + "/r2/v2.1/"; c.Endpoint != want {
@@ -179,6 +180,224 @@ func TestConnectUsesAnExistingEnvCACert(t *testing.T) {
 	}
 	if w.Len() != 0 {
 		t.Fatalf("unexpected warning %q", w.String())
+	}
+}
+
+// home points gophercloud (user.Current) and our seam at a temp directory.
+func home(t *testing.T) string {
+	t.Helper()
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	old := homeDir
+	homeDir = func() (string, error) { return h, nil }
+	t.Cleanup(func() { homeDir = old })
+	return h
+}
+
+// gophercloud expands ~/ before it reads the CA (internal/util.go:90-102); an
+// existing file there must be used, with no warning.
+func TestConnectUsesAnExistingTildeCACert(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, true)
+	// gophercloud resolves ~ with user.Current, which does not follow $HOME,
+	// so the CA lives in a scratch directory of the real home directory.
+	h, err := homeDir()
+	if err != nil {
+		t.Skip("no home directory:", err)
+	}
+	dir, err := os.MkdirTemp(h, ".console-test-")
+	if err != nil {
+		t.Skip("home directory not writable:", err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	b, err := os.ReadFile(writeCA(t, ks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ca.pem"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tilde := "~/" + filepath.Base(dir) + "/ca.pem"
+	for _, where := range []string{"entry", "env"} {
+		t.Run(where, func(t *testing.T) {
+			clearOS(t)
+			cloudsYAML(t, ks.URL, "")
+			if where == "entry" {
+				cloudsYAML(t, ks.URL, "    cacert: "+tilde+"\n")
+			} else {
+				t.Setenv("OS_CACERT", tilde)
+			}
+			var w bytes.Buffer
+			if _, err := connect(context.Background(), "c", &w); err != nil {
+				t.Fatalf("an existing ~/ cacert was not used: %v", err)
+			}
+			if w.Len() != 0 {
+				t.Fatalf("unexpected warning %q", w.String())
+			}
+		})
+	}
+}
+
+func TestConnectMissingTildeCACertWarns(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, false)
+	home(t)
+	cloudsYAML(t, ks.URL, "    cacert: ~/nope.pem\n")
+	var w bytes.Buffer
+	if _, err := connect(context.Background(), "c", &w); err != nil {
+		t.Fatal(err)
+	}
+	if want := "console: warning: cacert ~/nope.pem not found; ignoring it\n"; w.String() != want {
+		t.Fatalf("warning = %q, want %q", w.String(), want)
+	}
+}
+
+func TestAbsentTilde(t *testing.T) {
+	h := home(t)
+	if err := os.WriteFile(filepath.Join(h, "~x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(h) // "~x" is literal: a file of that name in the cwd
+	if absent("~") {
+		t.Fatal(`"~" is the home directory, which exists`)
+	}
+	if absent("~/") {
+		t.Fatal(`"~/" is the home directory, which exists`)
+	}
+	if !absent("~/nope") {
+		t.Fatal(`"~/nope" does not exist`)
+	}
+	if absent("~x") {
+		t.Fatal(`"~x" stays literal and exists in the cwd`)
+	}
+	if !absent("~y") {
+		t.Fatal(`"~y" stays literal and does not exist`)
+	}
+	homeDir = func() (string, error) { return "", fmt.Errorf("no user") }
+	if absent("~/nope") {
+		t.Fatal("an unresolvable home must not claim absence")
+	}
+}
+
+func TestHomeDirFollowsTheUserLookup(t *testing.T) {
+	old := currentUser
+	defer func() { currentUser = old }()
+	currentUser = func() (*user.User, error) { return &user.User{HomeDir: "/h"}, nil }
+	if h, err := homeDir(); err != nil || h != "/h" {
+		t.Fatalf("homeDir = %q, %v; want /h", h, err)
+	}
+	currentUser = func() (*user.User, error) { return &user.User{HomeDir: "/x"}, fmt.Errorf("no such user") }
+	if h, err := homeDir(); err == nil || err.Error() != "no such user" || h != "" {
+		t.Fatalf("homeDir = %q, %v; want the lookup error", h, err)
+	}
+}
+
+// An inline PEM is not a file: it must neither warn nor be dropped.
+func TestConnectUsesAnInlinePEMCACert(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, true)
+	b, err := os.ReadFile(writeCA(t, ks))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemText := string(b)
+	indented := "    cacert: |\n      " + strings.ReplaceAll(strings.TrimSpace(pemText), "\n", "\n      ") + "\n"
+	for _, where := range []string{"entry", "env"} {
+		t.Run(where, func(t *testing.T) {
+			clearOS(t)
+			if where == "entry" {
+				cloudsYAML(t, ks.URL, indented)
+			} else {
+				cloudsYAML(t, ks.URL, "")
+				t.Setenv("OS_CACERT", pemText)
+			}
+			var w bytes.Buffer
+			if _, err := connect(context.Background(), "c", &w); err != nil {
+				t.Fatalf("an inline PEM was not used: %v", err)
+			}
+			if w.Len() != 0 {
+				t.Fatalf("unexpected warning %q", w.String())
+			}
+		})
+	}
+}
+
+// The entry's missing cacert is ignored; OS_CACERT then supplies the CA
+// (requests.go:757-763), so the warning must not claim the system roots.
+func TestConnectMissingEntryCACertFallsBackToEnvCACert(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, true)
+	p := missingPath(t)
+	cloudsYAML(t, ks.URL, "    cacert: "+p+"\n")
+	t.Setenv("OS_CACERT", writeCA(t, ks))
+	var w bytes.Buffer
+	if _, err := connect(context.Background(), "c", &w); err != nil {
+		t.Fatalf("OS_CACERT was not used: %v", err)
+	}
+	if want := "console: warning: cacert " + p + " not found; ignoring it\n"; w.String() != want {
+		t.Fatalf("warning = %q, want %q", w.String(), want)
+	}
+}
+
+// secure.yaml is merged after clouds.yaml (requests.go:266-295) and is found in
+// the working directory first (utils.go:137-148).
+func TestConnectMissingSecureYAMLCACertWarnsAndConnects(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, false)
+	h := home(t)
+	cloudsYAML(t, ks.URL, "")
+	p := missingPath(t)
+	if err := os.WriteFile(filepath.Join(h, "secure.yaml"), []byte("clouds:\n  c:\n    cacert: "+p+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(h)
+	var w bytes.Buffer
+	if _, err := connect(context.Background(), "c", &w); err != nil {
+		t.Fatalf("a missing cacert of secure.yaml stopped the client: %v", err)
+	}
+	if want := "console: warning: cacert " + p + " not found; ignoring it\n"; w.String() != want {
+		t.Fatalf("warning = %q, want %q", w.String(), want)
+	}
+}
+
+func TestConnectMissingPublicYAMLCACertWarnsAndConnects(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, false)
+	h := home(t)
+	p := missingPath(t)
+	cloudsYAML(t, ks.URL, "    profile: pub\n")
+	if err := os.WriteFile(filepath.Join(h, "clouds-public.yaml"), []byte("public-clouds:\n  pub:\n    cacert: "+p+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(h)
+	var w bytes.Buffer
+	if _, err := connect(context.Background(), "c", &w); err != nil {
+		t.Fatalf("a missing cacert of clouds-public.yaml stopped the client: %v", err)
+	}
+	if want := "console: warning: cacert " + p + " not found; ignoring it\n"; w.String() != want {
+		t.Fatalf("warning = %q, want %q", w.String(), want)
+	}
+}
+
+func TestConnectReportsAnUnreadableSecureAndPublicYAML(t *testing.T) {
+	for _, tc := range []struct{ file, entry, want string }{
+		{"secure.yaml", "", "unable to load secure.yaml"},
+		{"clouds-public.yaml", "    profile: pub\n", "unable to load clouds-public.yaml"},
+	} {
+		t.Run(tc.file, func(t *testing.T) {
+			clearOS(t)
+			ks := fakeCloud(t, false)
+			h := home(t)
+			cloudsYAML(t, ks.URL, tc.entry)
+			if err := os.WriteFile(filepath.Join(h, tc.file), []byte("clouds: [unclosed"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Chdir(h)
+			_, err := connect(context.Background(), "c", &bytes.Buffer{})
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
 	}
 }
 
