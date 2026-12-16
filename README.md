@@ -72,7 +72,10 @@ Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=�
 `garm:pool:enabled POOL=… ENABLED=true|false`,
 `garm:pool:extra-specs POOL=… SPECS=file.json`, `garm:runners`, `garm:runner:show NAME=…`,
 `garm:runner:rm NAME=…`, `garm:logs SINCE='1 hour ago'`, `cloud:quota`,
-`cloud:inventory`. `cloud:volume:delete ID=…` is always a dry run; the deletion
+`cloud:inventory`, `cloud:console NAME=<server name or id> [LINES=200]`
+(read-only: the tail of the Nova console log of one server, to see where a
+runner stops booting; refuses an unknown or ambiguous name and `LINES` above
+2000, and strips terminal escapes from the guest's text). `cloud:volume:delete ID=…` is always a dry run; the deletion
 is the separate task `cloud:volume:delete:confirm ID=…`, so no variable can turn
 one into the other.
 
