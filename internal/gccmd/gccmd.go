@@ -200,8 +200,9 @@ func openStackSetup(
 // the request is unusable or the pass failed; the request is validated before
 // anything touches OpenStack, so a bad request reaps nothing. The result is
 // written to stdout whenever the pass ran; volumes that could not be reaped are
-// listed in its "failed" array, logged on stderr, and the exit status stays
-// zero, unless at least one delete was tried and every one of them failed.
+// listed in its "failed" array and the exit status stays zero, unless at least
+// one delete was tried and every one of them failed. Each failure is also
+// logged on stderr, which GARM keeps only when the exit status is non-zero.
 func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdout io.Writer, setup Setup) error {
 	configFile := getenv("GARM_PROVIDER_CONFIG_FILE")
 	controllerID := getenv("GARM_CONTROLLER_ID")
@@ -242,7 +243,9 @@ func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdou
 	if gcErr != nil && len(res.Reaped) == 0 && res.Skipped == 0 && len(res.Failed) == 0 {
 		return gcErr
 	}
-	// GARM ignores "failed", so the provider's stderr is where it can be read.
+	// GARM ignores "failed" and discards stderr on exit 0, so these lines
+	// surface only when every attempt failed (non-zero exit); a partial
+	// failure is visible only in the stdout JSON and in the next pass.
 	for _, f := range res.Failed {
 		log.Printf("garbage collect: volume %s (runner %q) not reaped: %s", f.ID, f.Name, f.Error)
 	}
