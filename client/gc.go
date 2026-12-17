@@ -79,6 +79,10 @@ type GCResult struct {
 	// Failed lists the volumes whose lock, read or delete failed. The pass ran,
 	// so this is not an error of the command.
 	Failed []GCFailed `json:"failed"`
+	// DeleteAttempts counts the deletes tried and DeleteFailures those that
+	// failed; they are not part of the JSON answer.
+	DeleteAttempts int `json:"-"`
+	DeleteFailures int `json:"-"`
 }
 
 // GCFailed describes a volume the pass could not reap.
@@ -253,10 +257,14 @@ func (o *OpenstackClient) GarbageCollect(ctx context.Context, opts GCOptions) (G
 		reason := fmt.Sprintf("orphan volume of unknown runner %q, %s, older than %s", name, fresh.Status, gcAgeFloor(*fresh, boot))
 		if opts.DryRun {
 			reason = "dry-run: " + reason
-		} else if derr := o.discardVolume(ctx, v.ID, false); derr != nil {
-			lk.Release()
-			res.Failed = append(res.Failed, GCFailed{ID: v.ID, Name: name, Error: derr.Error()})
-			continue
+		} else {
+			res.DeleteAttempts++
+			if derr := o.discardVolume(ctx, v.ID, false); derr != nil {
+				lk.Release()
+				res.DeleteFailures++
+				res.Failed = append(res.Failed, GCFailed{ID: v.ID, Name: name, Error: derr.Error()})
+				continue
+			}
 		}
 		lk.Release()
 		res.Reaped = append(res.Reaped, GCReaped{Kind: "volume", ID: v.ID, Name: name, Reason: reason})

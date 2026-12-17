@@ -18,6 +18,8 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"log"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -130,6 +132,12 @@ func TestParseRequest(t *testing.T) {
 		"duplicate (case)": {`{"known_instances":["a"],"Known_Instances":[],` + snapField + `}`, "duplicate key"},
 		"duplicate snap":   {`{"known_instances":[],` + snapField + `,` + snapField + `}`, `duplicate key "snapshot_time"`},
 		"duplicate extra":  {`{"known_instances":[],"x":1,"x":2,` + snapField + `}`, `duplicate key "x"`},
+		// encoding/json folds U+017F to "s" and U+212A to "k": a second spelling
+		// of a real key must be refused, not matched by a lower-casing here.
+		"fold long s":      {"{\"known_inſtanceſ\":[\"a\"],\"known_instances\":[]," + snapField + `}`, "non-ASCII key"},
+		"fold long s snap": {"{\"known_instances\":[],\"ſnapshot_time\":\"2026-01-01T00:00:00Z\"," + snapField + `}`, "non-ASCII key"},
+		"fold kelvin":      {"{\"known_instances\":[],\"K\":1," + snapField + `}`, "non-ASCII key"},
+		"non-ASCII alone":  {"{\"known_instances\":[],\"é\":1," + snapField + `}`, "non-ASCII key"},
 		"trailing object":  {`{"known_instances":[],` + snapField + `}{"known_instances":[],` + snapField + `}`, "trailing data"},
 		"trailing garbage": {`{"known_instances":[],` + snapField + `} x`, "trailing data"},
 		"empty name":       {`{"known_instances":[""],` + snapField + `}`, "empty or too long"},
@@ -237,6 +245,39 @@ func TestRunEmptyResultIsAnEmptyArray(t *testing.T) {
 	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(&fakeCollector{}, "h", nil, &setups))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"reaped":[],"skipped":0,"failed":[]}`, out.String())
+}
+
+// Every failed volume is logged on stderr, because GARM ignores "failed"; and
+// when every delete that was tried failed the exit is non-zero with the full
+// result written, while a partial failure or a dry run stays zero.
+func TestRunLogsFailuresAndFailsWhenEveryDeleteFailed(t *testing.T) {
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	stdin := `{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`
+	run := func(res client.GCResult) (string, error) {
+		var out bytes.Buffer
+		setups := 0
+		err := Run(context.Background(), env(goodEnv), strings.NewReader(stdin), &out, setupWith(&fakeCollector{res: res}, "h", nil, &setups))
+		return out.String(), err
+	}
+	failed := []client.GCFailed{{ID: "v2", Name: "n2", Error: "boom"}}
+
+	out, err := run(client.GCResult{Failed: failed, DeleteAttempts: 1, DeleteFailures: 1})
+	require.ErrorContains(t, err, "all 1 delete(s) failed")
+	assert.JSONEq(t, `{"reaped":[],"skipped":0,"failed":[{"id":"v2","name":"n2","error":"boom"}]}`, out)
+	assert.Contains(t, logs.String(), "volume v2")
+	assert.Contains(t, logs.String(), "boom")
+
+	// One delete worked: partial failure, exit zero.
+	_, err = run(client.GCResult{Failed: failed, Reaped: []client.GCReaped{{ID: "v1"}}, DeleteAttempts: 2, DeleteFailures: 1})
+	require.NoError(t, err)
+	// A lock failure is not a delete attempt: nothing was tried, exit zero.
+	_, err = run(client.GCResult{Failed: failed})
+	require.NoError(t, err)
+	// Nothing failed: zero.
+	_, err = run(client.GCResult{DeleteAttempts: 1})
+	require.NoError(t, err)
 }
 
 // A pass that ran but could not reap some volumes exits zero and lists them.

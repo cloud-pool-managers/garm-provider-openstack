@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"strings"
 	"time"
 
@@ -37,8 +38,9 @@ const (
 	// DryRunEnv, set to 1, lists what would be reaped and deletes nothing.
 	DryRunEnv = "GARM_PROVIDER_GC_DRY_RUN"
 
-	// MaxStdin bounds the request read from stdin.
-	MaxStdin = 1 << 20
+	// MaxStdin bounds the request read from stdin: 16 MiB holds MaxKnown names
+	// of MaxName bytes each (about 13 MB with their JSON framing).
+	MaxStdin = 16 << 20
 	// MaxKnown bounds the number of runner names in a request.
 	MaxKnown = 50000
 	// MaxName bounds the length of one runner name.
@@ -138,6 +140,14 @@ func refuseDuplicateKeys(data []byte) error {
 		if !ok {
 			return nil // a token error leaves nil: the decoder reports it
 		}
+		// encoding/json folds case with Unicode rules (U+017F matches "s", U+212A
+		// matches "k"); the request has only ASCII keys, so any other byte is
+		// refused rather than folded here a second way.
+		for i := 0; i < len(key); i++ {
+			if key[i] >= 0x80 {
+				return fmt.Errorf("non-ASCII key %q", key)
+			}
+		}
 		folded := strings.ToLower(key)
 		if _, dup := seen[folded]; dup {
 			return fmt.Errorf("duplicate key %q", key)
@@ -190,7 +200,8 @@ func openStackSetup(
 // the request is unusable or the pass failed; the request is validated before
 // anything touches OpenStack, so a bad request reaps nothing. The result is
 // written to stdout whenever the pass ran; volumes that could not be reaped are
-// listed in its "failed" array and the exit status stays zero.
+// listed in its "failed" array, logged on stderr, and the exit status stays
+// zero, unless at least one delete was tried and every one of them failed.
 func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdout io.Writer, setup Setup) error {
 	configFile := getenv("GARM_PROVIDER_CONFIG_FILE")
 	controllerID := getenv("GARM_CONTROLLER_ID")
@@ -231,8 +242,17 @@ func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdou
 	if gcErr != nil && len(res.Reaped) == 0 && res.Skipped == 0 && len(res.Failed) == 0 {
 		return gcErr
 	}
+	// GARM ignores "failed", so the provider's stderr is where it can be read.
+	for _, f := range res.Failed {
+		log.Printf("garbage collect: volume %s (runner %q) not reaped: %s", f.ID, f.Name, f.Error)
+	}
 	if err := json.NewEncoder(stdout).Encode(res); err != nil {
 		return fmt.Errorf("failed to write the result: %w", err)
+	}
+	if gcErr == nil && res.DeleteAttempts > 0 && res.DeleteFailures == res.DeleteAttempts {
+		// Every delete that was tried failed: a non-zero exit is the only thing
+		// GARM reads, so it warns. The result above is complete.
+		return fmt.Errorf("garbage collect: all %d delete(s) failed", res.DeleteAttempts)
 	}
 	return gcErr
 }
