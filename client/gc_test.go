@@ -359,8 +359,8 @@ func TestGarbageCollectFailures(t *testing.T) {
 	t.Run("empty host id", func(t *testing.T) {
 		g := &gcCloud{vols: []gcVol{{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", "")}}}
 		cli := setupGC(t, g)
-		res, err := cli.GarbageCollect(context.Background(), GCOptions{})
-		require.Error(t, err)
+		res, err := cli.GarbageCollect(context.Background(), GCOptions{SnapshotTime: gcSnap()})
+		require.ErrorContains(t, err, "host")
 		assert.Empty(t, g.deleted)
 		assert.Empty(t, res.Reaped)
 	})
