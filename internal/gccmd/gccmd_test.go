@@ -32,7 +32,10 @@ import (
 func TestRunSetupWithoutCollectorFails(t *testing.T) {
 	setups := 0
 	var out bytes.Buffer
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(nil, "h", nil, &setups))
+	var err error
+	require.NotPanics(t, func() {
+		err = Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(nil, "h", nil, &setups))
+	})
 	require.ErrorContains(t, err, "no collector")
 	assert.Empty(t, out.String())
 }
@@ -45,8 +48,11 @@ func TestOpenStackSetupStepsFail(t *testing.T) {
 	}
 	okHost := func(context.Context, string, string) (string, error) { return "host-1", nil }
 
-	_, _, err := openStackSetup(ctx, "f", "c",
-		func(string) (*config.Config, error) { return nil, errors.New("cfg boom") }, okCli, okHost)
+	var err error
+	require.NotPanics(t, func() {
+		_, _, err = openStackSetup(ctx, "f", "c",
+			func(string) (*config.Config, error) { return nil, errors.New("cfg boom") }, okCli, okHost)
+	}, "a failed config load must be refused, not dereferenced")
 	require.ErrorContains(t, err, "error loading config")
 	require.ErrorContains(t, err, "cfg boom")
 
@@ -179,7 +185,8 @@ func TestSnapshotSkewBoundary(t *testing.T) {
 }
 
 func TestParseRequestWithoutReader(t *testing.T) {
-	_, err := ParseRequest(nil)
+	var err error
+	require.NotPanics(t, func() { _, err = ParseRequest(nil) })
 	assert.ErrorContains(t, err, "stdin is missing")
 }
 
