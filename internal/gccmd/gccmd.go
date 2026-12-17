@@ -53,9 +53,6 @@ type Request struct {
 // single JSON object with a known_instances array is refused: with a missing
 // list every volume would look unknown.
 func ParseRequest(r io.Reader) (Request, error) {
-	if r == nil {
-		return Request{}, errors.New("no stdin")
-	}
 	data, err := io.ReadAll(io.LimitReader(r, MaxStdin+1))
 	if err != nil {
 		return Request{}, fmt.Errorf("failed to read stdin: %w", err)
@@ -99,15 +96,26 @@ type Setup func(ctx context.Context, configFile, controllerID string) (Collector
 
 // OpenStackSetup is the production Setup.
 func OpenStackSetup(ctx context.Context, configFile, controllerID string) (Collector, string, error) {
-	conf, err := config.NewConfig(configFile)
+	return openStackSetup(ctx, configFile, controllerID, config.NewConfig, client.NewClient, client.OwnServerID)
+}
+
+// openStackSetup is OpenStackSetup with its three steps as parameters, so that
+// each failure can be exercised without a cloud.
+func openStackSetup(
+	ctx context.Context, configFile, controllerID string,
+	newConfig func(string) (*config.Config, error),
+	newClient func(context.Context, *config.Config, string) (*client.OpenstackClient, error),
+	ownServerID func(context.Context, string, string) (string, error),
+) (Collector, string, error) {
+	conf, err := newConfig(configFile)
 	if err != nil {
 		return nil, "", fmt.Errorf("error loading config: %w", err)
 	}
-	cli, err := client.NewClient(ctx, conf, controllerID)
+	cli, err := newClient(ctx, conf, controllerID)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get client: %w", err)
 	}
-	host, err := client.OwnServerID(ctx, conf.ProviderServerID, conf.MetadataURL)
+	host, err := ownServerID(ctx, conf.ProviderServerID, conf.MetadataURL)
 	if err != nil {
 		return nil, "", fmt.Errorf("cannot name the GARM host server (set provider_server_id): %w", err)
 	}
@@ -139,6 +147,9 @@ func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdou
 	col, host, err := setup(ctx, configFile, controllerID)
 	if err != nil {
 		return err
+	}
+	if col == nil {
+		return errors.New("setup returned no collector")
 	}
 	res, gcErr := col.GarbageCollect(ctx, client.GCOptions{
 		HostServerID: host,

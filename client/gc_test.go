@@ -70,6 +70,10 @@ func setupGC(t *testing.T, g *gcCloud) *OpenstackClient {
 	t.Helper()
 	statusPollInterval = time.Millisecond
 	t.Cleanup(func() { statusPollInterval = 5 * time.Second })
+	// A volume that is never deletable must not hold the test for 5 minutes.
+	wasCleanup := cleanupTimeout
+	cleanupTimeout = 300 * time.Millisecond
+	t.Cleanup(func() { cleanupTimeout = wasCleanup })
 	was := OfflineLockDir
 	OfflineLockDir = t.TempDir()
 	require.NoError(t, os.Chmod(OfflineLockDir, 0o700))
@@ -119,6 +123,15 @@ func setupGC(t *testing.T, g *gcCloud) *OpenstackClient {
 		if g.failDel {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
+		}
+		// Cinder refuses to delete a volume that is creating, downloading,
+		// deleting or attached; the answer is a 400.
+		for _, v := range g.vols {
+			if v.ID == r.PathValue("id") && v.Status != "available" && !strings.HasPrefix(v.Status, "error") {
+				g.deleted = append(g.deleted, r.PathValue("id"))
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
 		}
 		g.deleted = append(g.deleted, r.PathValue("id"))
 		w.WriteHeader(http.StatusAccepted)
@@ -212,6 +225,18 @@ func TestGarbageCollectRefusals(t *testing.T) {
 			assert.Equal(t, tc.skipped, res.Skipped)
 		})
 	}
+}
+
+// The offline floor (25 minutes) is lower than the boot floor (30 minutes): an
+// offline volume just past its own floor is reaped.
+func TestGarbageCollectOfflineUsesItsOwnFloor(t *testing.T) {
+	age := offlineAgeFloor(DefaultVolumeTimeout, DefaultAttachTimeout) + time.Minute
+	require.Less(t, age, gcMinAgeFloor)
+	m := map[string]string{OfflineMetadataKey: "garm-offm", OfflineHostKey: gcHost, OfflineCreatedKey: time.Now().Add(-age).UTC().Format(time.RFC3339)}
+	g := &gcCloud{vols: []gcVol{{ID: volID(1), Status: "available", Meta: m}}}
+	res, err, _ := gcRun(t, g)
+	require.NoError(t, err)
+	assert.Len(t, res.Reaped, 1)
 }
 
 // Cinder's created_at is used when the stamp is absent or unreadable.
@@ -320,7 +345,8 @@ func TestGarbageCollectFailures(t *testing.T) {
 		assert.Equal(t, 1, res.Skipped)
 	})
 	t.Run("unusable lock dir", func(t *testing.T) {
-		g := &gcCloud{vols: []gcVol{{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)}}}
+		// No volume at all: only the lock directory check can fail.
+		g := &gcCloud{}
 		cli := setupGC(t, g)
 		require.NoError(t, os.Chmod(OfflineLockDir, 0o755))
 		_, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost})

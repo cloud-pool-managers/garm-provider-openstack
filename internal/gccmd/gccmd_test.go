@@ -25,7 +25,47 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/cloudbase/garm-provider-openstack/client"
+	"github.com/cloudbase/garm-provider-openstack/config"
 )
+
+func TestRunSetupWithoutCollectorFails(t *testing.T) {
+	setups := 0
+	var out bytes.Buffer
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &out, setupWith(nil, "h", nil, &setups))
+	require.ErrorContains(t, err, "no collector")
+	assert.Empty(t, out.String())
+}
+
+func TestOpenStackSetupStepsFail(t *testing.T) {
+	ctx := context.Background()
+	okCfg := func(string) (*config.Config, error) { return &config.Config{}, nil }
+	okCli := func(context.Context, *config.Config, string) (*client.OpenstackClient, error) {
+		return &client.OpenstackClient{}, nil
+	}
+	okHost := func(context.Context, string, string) (string, error) { return "host-1", nil }
+
+	_, _, err := openStackSetup(ctx, "f", "c",
+		func(string) (*config.Config, error) { return nil, errors.New("cfg boom") }, okCli, okHost)
+	require.ErrorContains(t, err, "error loading config")
+	require.ErrorContains(t, err, "cfg boom")
+
+	_, _, err = openStackSetup(ctx, "f", "c", okCfg,
+		func(context.Context, *config.Config, string) (*client.OpenstackClient, error) {
+			return nil, errors.New("cli boom")
+		}, okHost)
+	require.ErrorContains(t, err, "failed to get client")
+	require.ErrorContains(t, err, "cli boom")
+
+	_, _, err = openStackSetup(ctx, "f", "c", okCfg, okCli,
+		func(context.Context, string, string) (string, error) { return "", errors.New("host boom") })
+	require.ErrorContains(t, err, "cannot name the GARM host")
+	require.ErrorContains(t, err, "host boom")
+
+	col, host, err := openStackSetup(ctx, "f", "c", okCfg, okCli, okHost)
+	require.NoError(t, err)
+	assert.NotNil(t, col)
+	assert.Equal(t, "host-1", host)
+}
 
 type fakeCollector struct {
 	calls int
@@ -62,27 +102,25 @@ func TestParseRequest(t *testing.T) {
 		require.NoError(t, err, in)
 		assert.Len(t, req.KnownInstances, n, in)
 	}
-	bad := map[string]string{
-		"empty":            ``,
-		"blank":            " \n",
-		"not json":         `garbage`,
-		"missing list":     `{}`,
-		"null list":        `{"known_instances":null}`,
-		"wrong type":       `{"known_instances":"a"}`,
-		"unknown field":    `{"known_instances":[],"extra":1}`,
-		"trailing object":  `{"known_instances":[]}{"known_instances":[]}`,
-		"trailing garbage": `{"known_instances":[]} x`,
-		"empty name":       `{"known_instances":[""]}`,
-		"long name":        `{"known_instances":["` + strings.Repeat("a", MaxName+1) + `"]}`,
-		"array":            `[]`,
+	bad := map[string][2]string{
+		"empty":            {``, "stdin is empty"},
+		"blank":            {" \n", "stdin is empty"},
+		"not json":         {`garbage`, "invalid stdin"},
+		"missing list":     {`{}`, "missing or null"},
+		"null list":        {`{"known_instances":null}`, "missing or null"},
+		"wrong type":       {`{"known_instances":"a"}`, "invalid stdin"},
+		"unknown field":    {`{"known_instances":[],"extra":1}`, "unknown field"},
+		"trailing object":  {`{"known_instances":[]}{"known_instances":[]}`, "trailing data"},
+		"trailing garbage": {`{"known_instances":[]} x`, "trailing data"},
+		"empty name":       {`{"known_instances":[""]}`, "empty or too long"},
+		"long name":        {`{"known_instances":["` + strings.Repeat("a", MaxName+1) + `"]}`, "empty or too long"},
+		"array":            {`[]`, "invalid stdin"},
 	}
-	for name, in := range bad {
-		_, err := ParseRequest(strings.NewReader(in))
-		assert.Error(t, err, name)
+	for name, tc := range bad {
+		_, err := ParseRequest(strings.NewReader(tc[0]))
+		assert.ErrorContains(t, err, tc[1], name)
 	}
-	_, err := ParseRequest(nil)
-	assert.Error(t, err)
-	_, err = ParseRequest(errReader{})
+	_, err := ParseRequest(errReader{})
 	assert.ErrorContains(t, err, "failed to read stdin")
 }
 
