@@ -209,8 +209,7 @@ func TestSetRefusesADifferentlyCasedKey(t *testing.T) {
 	assert.Contains(t, err.Error(), "differ only in case")
 }
 
-func TestVerifyRefusesMissingNewIntervalInDecodedView(t *testing.T) {
-	// A claimed interval the edited file does not carry is refused.
+func TestVerifyRefusesAnIntervalTheFileDoesNotCarry(t *testing.T) {
 	src := []byte("[[provider]]\nname = \"a\"\n")
 	out := []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"5m\"\n")
 	require.NoError(t, verify(src, out, 0, "5m"))
@@ -229,6 +228,9 @@ func TestSameValue(t *testing.T) {
 	assert.False(t, sameValue(t0, "x"))
 	assert.True(t, sameValue([]any{1, "a"}, []any{1, "a"}))
 	assert.False(t, sameValue([]any{1}, []any{1, 2}))
+	assert.False(t, sameValue([]any{1, 2}, []any{1}))
+	assert.False(t, sameValue([]any{}, []any{1}))
+	assert.False(t, sameValue([]map[string]any{}, []map[string]any{{"a": 1}}))
 	assert.False(t, sameValue([]any{1}, []any{2}))
 	assert.False(t, sameValue([]any{1}, "x"))
 	assert.False(t, sameValue(map[string]any{"a": 1}, map[string]any{"b": 1}))

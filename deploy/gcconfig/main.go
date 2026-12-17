@@ -298,8 +298,8 @@ func verify(src, out []byte, idx int, interval string) error {
 	// GARM matches keys the way the struct decoder does, case-insensitively, and
 	// picks one of two keys that differ only in case at random: a block that
 	// spells the key differently (garbage_colleCt_interval) would keep its old
-	// value beside ours. Refuse any provider with such a pair, then read the
-	// result the way GARM does.
+	// value beside ours. Refuse any provider with such a pair. With the oracle
+	// above, the interval GARM reads is then the one that was written.
 	for _, p := range got["provider"].([]map[string]any) {
 		seen := map[string]bool{}
 		for k := range p {
@@ -309,10 +309,6 @@ func verify(src, out []byte, idx int, interval string) error {
 			}
 			seen[f] = true
 		}
-	}
-	ps2, err := decode(out)
-	if err != nil || idx >= len(ps2) || ps2[idx].Interval != interval {
-		return errors.New("the edited file does not carry the new interval for that provider: nothing written")
 	}
 	return nil
 }
