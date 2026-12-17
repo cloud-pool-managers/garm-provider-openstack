@@ -26,6 +26,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"github.com/cloudbase/garm-provider-common/params"
 )
@@ -198,6 +199,27 @@ systemInfo $AGENT_ID
 success "runner successfully installed" $AGENT_ID
 `
 
+// hasOwnTemplate reports whether a pool really supplies a template. Absent,
+// null, "" and whitespace-only (raw or once base64-decoded) all make
+// upstream fall back to its default template, which puts the tokens on a
+// command line, so they count as no template.
+func hasOwnTemplate(raw json.RawMessage) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var s string // a JSON null leaves it empty, without an error
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return true // not a string: left for cloudconfig to reject
+	}
+	if strings.TrimSpace(s) == "" {
+		return false
+	}
+	if dec, err := base64.StdEncoding.DecodeString(s); err == nil && strings.TrimSpace(string(dec)) == "" {
+		return false
+	}
+	return true
+}
+
 // withTokenSafeInstallTemplate returns the extra specs with our install
 // template set as runner_install_template, unless the pool already provides
 // one (an operator's template is theirs to keep safe). The tokens are checked
@@ -218,7 +240,7 @@ func withTokenSafeInstallTemplate(bp params.BootstrapInstance, tools params.Runn
 			return bp.ExtraSpecs, nil
 		}
 	}
-	if _, ok := specs["runner_install_template"]; ok {
+	if hasOwnTemplate(specs["runner_install_template"]) {
 		return bp.ExtraSpecs, nil
 	}
 	// a []byte field is a base64 JSON string; base64 needs no escaping

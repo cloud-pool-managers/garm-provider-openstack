@@ -204,6 +204,43 @@ func TestLinuxKeepsOperatorTemplate(t *testing.T) {
 	assert.Equal(t, own, installScript(t, spec))
 }
 
+// null, "" and whitespace make upstream use its default template (tokens in
+// argv), so they must not count as an operator template.
+func TestLinuxEmptyOperatorTemplateUsesOurs(t *testing.T) {
+	blank := base64.StdEncoding.EncodeToString([]byte(" \n\t"))
+	for name, v := range map[string]string{
+		"null":         `null`,
+		"empty":        `""`,
+		"whitespace":   `" \n\t "`,
+		"base64 blank": `"` + blank + `"`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := secretLinux(false)
+			spec.BootstrapParams.ExtraSpecs = json.RawMessage(`{"runner_install_template":` + v + `}`)
+			script := installScript(t, spec)
+			assert.Contains(t, script, `-K "$AUTH_CFG"`)
+			assert.NotContains(t, script, "BEARER_TOKEN")
+		})
+	}
+}
+
+func TestHasOwnTemplate(t *testing.T) {
+	real := base64.StdEncoding.EncodeToString([]byte("#!/bin/bash\necho hi"))
+	cases := map[string]bool{
+		``:               false,
+		`null`:           false,
+		`""`:             false,
+		`"  "`:           false,
+		`"` + real + `"`: true,
+		`"not base64 !"`: true,
+		`123456`:         true, // not a string: cloudconfig rejects it
+		`{"a":1}`:        true,
+	}
+	for raw, want := range cases {
+		assert.Equal(t, want, hasOwnTemplate(json.RawMessage(raw)), "raw %q", raw)
+	}
+}
+
 func TestLinuxKeepsOtherExtraSpecs(t *testing.T) {
 	bp := secretLinux(false).BootstrapParams
 	bp.ExtraSpecs = json.RawMessage(`{"extra_context":{"k":"v"}}`)
