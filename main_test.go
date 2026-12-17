@@ -67,6 +67,8 @@ func TestMainDispatch(t *testing.T) {
 	out, code := runMain(t, "GarbageCollect", "not json")
 	assert.Equal(t, 1, code, out)
 	assert.Contains(t, out, "failed to run command")
+	assert.Contains(t, out, "invalid stdin", "the message is gccmd's, not the dispatcher's")
+	assert.NotContains(t, out, "execution environment", "GarbageCollect must not fall through to the dispatcher")
 
 	// Any other command goes on to the dispatcher, which cannot start here.
 	out, code = runMain(t, "CreateInstance", "{}")
