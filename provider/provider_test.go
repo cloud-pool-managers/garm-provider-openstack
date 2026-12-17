@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"testing"
 
@@ -28,6 +29,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/testhelper"
 	thclient "github.com/gophercloud/gophercloud/v2/testhelper/client"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/config"
@@ -103,6 +105,7 @@ func TestOpenstackServerToInstanceStatus(t *testing.T) {
 }
 
 func TestCreateInstance(t *testing.T) {
+	withLockDir(t, 0o755) // an unusable lock directory: a deterministic fallback
 	ctx := context.Background()
 	fakeServer := testhelper.SetupHTTP()
 	defer fakeServer.Teardown()
@@ -212,8 +215,10 @@ func TestCreateInstance(t *testing.T) {
 	})
 
 	// Mock the response for server create
+	var created []byte
 	fakeServer.Mux.HandleFunc("/servers", func(w http.ResponseWriter, r *http.Request) {
 		testhelper.TestMethod(t, r, "POST")
+		created, _ = io.ReadAll(r.Body)
 		w.Header().Add("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprintf(w, `
@@ -291,7 +296,33 @@ func TestCreateInstance(t *testing.T) {
 
 	instance, err := provider.CreateInstance(ctx, data)
 	assert.NoError(t, err)
+	// This test boots from a volume without a usable host id, so the
+	// provider falls back to Nova's volume and says so on the instance.
+	assert.Contains(t, string(instance.ProviderFault), "NOT tagged")
+	instance.ProviderFault = nil
 	assert.Equal(t, expectedOutput, instance)
+
+	// The durable record is a property of the server in the create request.
+	var req struct {
+		Server struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"server"`
+	}
+	require.NoError(t, json.Unmarshal(created, &req))
+	// Only the fixed reason code reaches the property; the error text (which can
+	// carry a user, a host or a token from metadata_url) stays on stderr and in
+	// the transient provider_fault.
+	assert.Equal(t, "untagged:lock-dir", req.Server.Metadata[UntaggedMetadataKey], string(created))
+	for k, v := range req.Server.Metadata {
+		assert.NotContains(t, v, "mode 755", k)
+		assert.NotContains(t, v, "/run", k)
+		assert.NotContains(t, v, "NOT tagged", k)
+	}
+}
+
+func TestUntaggedValue(t *testing.T) {
+	assert.Equal(t, "untagged:lock-dir", untaggedValue(reasonLockDir))
+	assert.Equal(t, "untagged:no-host-id", untaggedValue(reasonNoHostID))
 }
 
 func TestDeleteInstance(t *testing.T) {

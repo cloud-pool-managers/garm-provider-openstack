@@ -73,7 +73,7 @@ type extraSpecs struct {
 	EnableBootDebug    *bool    `json:"enable_boot_debug,omitempty" jsonschema:"description=Enable cloud-init debug mode. Adds 'set -x' into the cloud-init script."`
 	DisableUpdates     *bool    `json:"disable_updates,omitempty" jsonschema:"description=Disable automatic updates on the VM."`
 	ExtraPackages      []string `json:"extra_packages,omitempty" jsonschema:"description=Extra packages to install on the VM."`
-	CreateTimeout      *int64   `json:"create_timeout_seconds,omitempty" jsonschema:"description=Seconds to wait for the server to reach ACTIVE. Default is 120. Raise it for boot from volume with large disks.,minimum=1"`
+	CreateTimeout      *int64   `json:"create_timeout_seconds,omitempty" jsonschema:"description=Seconds to wait for the server to reach ACTIVE. Default is 120. With boot from volume the provider also waits up to this long for the boot volume to become available (5 minutes when unset): the two waits are separate, so the worst case is twice this value. Raise it for boot from volume with large disks.,minimum=1"`
 	BootSourceSnapshot string   `json:"boot_source_snapshot_id,omitempty" jsonschema:"description=The ID (UUID) of a Cinder volume snapshot to boot from. Each runner's root volume is created from this snapshot instead of from the pool image. Requires boot_from_volume to be true."`
 	OfflineHostname    *bool    `json:"offline_hostname,omitempty" jsonschema:"description=Rename the runner offline: its root volume is created from boot_source_snapshot_id, attached to the GARM host, edited there (hostname written into the Windows registry) and only then booted. Saves the rename reboot. Requires boot_from_volume and boot_source_snapshot_id."`
 	// The Cloudconfig struct from common package

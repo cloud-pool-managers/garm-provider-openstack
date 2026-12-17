@@ -17,6 +17,7 @@ package client
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -103,6 +104,35 @@ const DefaultMetadataURL = "http://169.254.169.254/openstack/latest/meta_data.js
 
 // maxMetadataBytes bounds the metadata document read.
 const maxMetadataBytes = 1 << 20
+
+// MetadataAttempts and MetadataRetryDelay bound OwnServerIDRetry.
+var (
+	MetadataAttempts   = 4
+	MetadataRetryDelay = 2 * time.Second
+)
+
+// OwnServerIDRetry is OwnServerID, retried when the metadata service fails: a
+// single timeout must not silently demote a boot volume to the untagged,
+// uncollectable kind. A configured id never needs the network and is not retried.
+func OwnServerIDRetry(ctx context.Context, configured, metadataURL string) (string, error) {
+	var err error
+	for i := 0; i < MetadataAttempts; i++ {
+		var id string
+		id, err = OwnServerID(ctx, configured, metadataURL)
+		if err == nil || configured != "" {
+			return id, err
+		}
+		if i == MetadataAttempts-1 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return "", errors.Join(err, ctx.Err())
+		case <-time.After(MetadataRetryDelay):
+		}
+	}
+	return "", fmt.Errorf("after %d attempts: %w", MetadataAttempts, err)
+}
 
 // OwnServerID returns configured when set, else the `uuid` of the metadata
 // service document at metadataURL (DefaultMetadataURL when empty). It refuses

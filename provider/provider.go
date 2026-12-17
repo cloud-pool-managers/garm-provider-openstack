@@ -19,6 +19,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+
+	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
 
 	execution "github.com/cloudbase/garm-provider-common/execution/v0.1.0"
 	"github.com/cloudbase/garm-provider-common/params"
@@ -188,6 +191,7 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 	}
 
 	var srv client.ServerWithExt
+	var fallbackNote string
 	if spec.OfflineHostname {
 		if OfflineEditor == nil {
 			return params.ProviderInstance{}, errors.New("offline_hostname: this build has no disk editor")
@@ -219,7 +223,22 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
 		}
+	} else if own, note, code, ok := a.ownBootVolume(ctx, spec, *image); ok {
+		srv, err = a.cli.CreateServerFromOwnVolume(ctx, srvCreateOpts, own, client.WithActiveTimeout(spec.CreateTimeout))
+		if err != nil {
+			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
+		}
 	} else {
+		fallbackNote = note
+		// The durable, operator-visible record of the fallback is a property of the
+		// server itself (GARM discards the provider's stderr on success and
+		// overwrites provider_fault). The map is copied: spec.Properties is shared.
+		meta := make(map[string]string, len(srvCreateOpts.Metadata)+1)
+		for k, v := range srvCreateOpts.Metadata {
+			meta[k] = v
+		}
+		meta[UntaggedMetadataKey] = untaggedValue(code)
+		srvCreateOpts.Metadata = meta
 		createOption, err := spec.GetBootFromVolumeOpts(srvCreateOpts)
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to get boot from volume create options: %w", err)
@@ -229,7 +248,76 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
 		}
 	}
-	return openstackServerToInstance(srv), nil
+	inst := openstackServerToInstance(srv)
+	if fallbackNote != "" {
+		// The provider_fault is transient: GARM overwrites it on the first status
+		// callback or heartbeat (database/sql/instances.go assigns it
+		// unconditionally), and GARM discards the provider's stderr when the call
+		// succeeds. The durable signal is the UntaggedMetadataKey property set on
+		// the server above.
+		inst.ProviderFault = []byte(fallbackNote)
+	}
+	return inst, nil
+}
+
+// ownBootVolume returns the spec of the boot volume this provider creates
+// itself (tagged, so the garbage collector can find it if it leaks). It
+// reports false, with a note for the operator, when the GARM host's server id
+// is unknown or the lock directory unusable: the volume could not be stamped
+// or protected, so the create falls back to the untagged volume Nova builds.
+func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec, img images.Image) (client.BootVolumeSpec, string, string, bool) {
+	if err := client.CheckBootLocks(); err != nil {
+		return client.BootVolumeSpec{}, fallbackMessage(err), reasonLockDir, false
+	}
+	hostID, err := client.OwnServerIDRetry(ctx, a.cfg.ProviderServerID, a.cfg.MetadataURL)
+	if err != nil {
+		return client.BootVolumeSpec{}, fallbackMessage(err), reasonNoHostID, false
+	}
+	own := client.BootVolumeSpec{
+		RunnerName:       spec.BootstrapParams.Name,
+		SnapshotID:       spec.BootSourceSnapshotID,
+		VolumeType:       spec.StorageBackend,
+		Metadata:         spec.Properties,
+		ProviderServerID: hostID,
+		VolumeTimeout:    spec.CreateTimeout,
+		Timeout:          spec.CreateTimeout,
+	}
+	if own.SnapshotID == "" {
+		own.ImageID = img.ID
+	}
+	if own.SnapshotID == "" || spec.bootDiskSizeSet {
+		own.SizeGB = int(spec.BootDiskSize)
+	}
+	return own, "", "", true
+}
+
+// fallbackMessage words the fallback to the untagged Nova-built boot volume. It
+// is logged and returned as the instance's provider_fault.
+func fallbackMessage(err error) string {
+	msg := fallbackPrefix + err.Error()
+	log.Printf("garm-provider-openstack: %s", msg)
+	return msg
+}
+
+const fallbackPrefix = "boot volume NOT tagged: the provider fell back to the volume Nova builds, which nothing can garbage collect if the build aborts: "
+
+// UntaggedMetadataKey is the server property that records a fallback to the
+// untagged Nova-built boot volume. Its value is "untagged:<reason code>", the
+// code being "lock-dir" or "no-host-id"; the detail is on stderr only.
+const UntaggedMetadataKey = "garm-boot-volume"
+
+// The reason codes of a fallback. They are the ONLY reason text that reaches
+// the server property: the guest can read its own metadata, and an error text
+// can carry a user, a host or a query string (a metadata_url with a token).
+// The full error goes to stderr.
+const (
+	reasonLockDir  = "lock-dir"
+	reasonNoHostID = "no-host-id"
+)
+
+// untaggedValue is "untagged:" and the reason code.
+func untaggedValue(code string) string {
+	return "untagged:" + code
 }
 
 // Delete instance will delete the instance in a provider.
