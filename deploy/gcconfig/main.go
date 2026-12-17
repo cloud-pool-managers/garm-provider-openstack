@@ -269,6 +269,9 @@ func Set(src []byte, name, interval string) ([]byte, error) {
 // can reach once Set has produced the edit.
 var verifyFault error
 
+// readBack reads the edited file the way GARM does; a test replaces it.
+var readBack = decode
+
 // verify re-reads the edited file and checks that only provider idx changed,
 // and that it now carries interval.
 //
@@ -299,7 +302,8 @@ func verify(src, out []byte, idx int, interval string) error {
 	// picks one of two keys that differ only in case at random: a block that
 	// spells the key differently (garbage_colleCt_interval) would keep its old
 	// value beside ours. Refuse any provider with such a pair. With the oracle
-	// above, the interval GARM reads is then the one that was written.
+	// above, the interval GARM reads is then the one that was written; the
+	// final read-back states it, and readBack is a seam for a test to falsify it.
 	for _, p := range got["provider"].([]map[string]any) {
 		seen := map[string]bool{}
 		for k := range p {
@@ -309,6 +313,10 @@ func verify(src, out []byte, idx int, interval string) error {
 			}
 			seen[f] = true
 		}
+	}
+	ps2, err := readBack(out)
+	if err != nil || idx >= len(ps2) || ps2[idx].Interval != interval {
+		return errors.New("the edited file does not carry the new interval for that provider: nothing written")
 	}
 	return nil
 }

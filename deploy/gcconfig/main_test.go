@@ -214,6 +214,24 @@ func TestVerifyRefusesAnIntervalTheFileDoesNotCarry(t *testing.T) {
 	out := []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"5m\"\n")
 	require.NoError(t, verify(src, out, 0, "5m"))
 	require.Error(t, verify(src, out, 0, "6m"))
+
+	// The read-back is a seam: whatever GARM would read must be the interval.
+	defer func(f func([]byte) ([]Provider, error)) { readBack = f }(readBack)
+	for name, c := range map[string]struct {
+		ps  []Provider
+		err error
+	}{
+		"read error":     {nil, assert.AnError},
+		"no provider":    {nil, nil},
+		"other interval": {[]Provider{{"a", "9m"}}, nil},
+	} {
+		readBack = func([]byte) ([]Provider, error) { return c.ps, c.err }
+		err := verify(src, out, 0, "5m")
+		require.Error(t, err, name)
+		assert.Contains(t, err.Error(), "does not carry the new interval", name)
+	}
+	readBack = func([]byte) ([]Provider, error) { return []Provider{{"a", "5m"}}, nil }
+	require.NoError(t, verify(src, out, 0, "5m"))
 }
 
 func TestSameValue(t *testing.T) {
