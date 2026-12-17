@@ -22,6 +22,7 @@
 package provider
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -220,10 +221,7 @@ func withTokenSafeInstallTemplate(bp params.BootstrapInstance, tools params.Runn
 	if _, ok := specs["runner_install_template"]; ok {
 		return bp.ExtraSpecs, nil
 	}
-	tmpl, err := json.Marshal([]byte(linuxRunnerInstallTemplate))
-	if err != nil {
-		return nil, err
-	}
-	specs["runner_install_template"] = tmpl
+	// a []byte field is a base64 JSON string; base64 needs no escaping
+	specs["runner_install_template"] = json.RawMessage(`"` + base64.StdEncoding.EncodeToString([]byte(linuxRunnerInstallTemplate)) + `"`)
 	return json.Marshal(specs)
 }
