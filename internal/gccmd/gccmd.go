@@ -109,14 +109,8 @@ func ParseRequest(r io.Reader) (Request, error) {
 		return Request{}, errors.New("invalid stdin: snapshot_time is in the future")
 	}
 	req.snapshot = snap
-	if len(req.KnownInstances) > MaxKnown {
-		return Request{}, fmt.Errorf("invalid stdin: more than %d known instances", MaxKnown)
-	}
-	for _, n := range req.KnownInstances {
-		if n == "" || len(n) > MaxName {
-			return Request{}, errors.New("invalid stdin: a known instance name is empty or too long")
-		}
-	}
+	// The bounds on known_instances (count, empty or long names) were checked
+	// token by token in refuseDuplicateKeys, before the decode above built it.
 	return req, nil
 }
 
@@ -124,14 +118,14 @@ func ParseRequest(r io.Reader) (Request, error) {
 // decoder would keep the last one silently, so two known_instances could hide
 // the one a reader of the request believes in. encoding/json also matches keys
 // without regard to case, so the comparison does too. A document that is not an
-// object, or one that is malformed, is left to the real decoder to refuse: a
-// token or value error here ends the scan at once (the loop returns nil on any
-// error, so it never depends on More to stop) and the real decoder reports it,
-// without a second place that judges syntax.
+// object is left to the real decoder to refuse. A token or value error ends the
+// scan at once with that error (the loop never depends on More to stop on a
+// sticky error).
 //
 // The same walk bounds known_instances token by token: more than MaxKnown
-// names, or a name longer than MaxName, is refused before the real decoder
-// builds the slice, so a request packed with tiny names never allocates it.
+// names, an empty name, or a name longer than MaxName is refused before the
+// real decoder builds the slice, so a request packed with tiny names never
+// allocates it.
 func refuseDuplicateKeys(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, _ := dec.Token()
@@ -140,11 +134,11 @@ func refuseDuplicateKeys(data []byte) error {
 	}
 	seen := map[string]struct{}{}
 	for dec.More() {
-		kt, _ := dec.Token()
-		key, ok := kt.(string)
-		if !ok {
-			return nil // a token error leaves nil: the decoder reports it
+		kt, err := dec.Token()
+		if err != nil {
+			return err
 		}
+		key, _ := kt.(string) // in key position a token is always a string
 		// encoding/json folds case with Unicode rules (U+017F matches "s", U+212A
 		// matches "k"); the request has only ASCII keys, so any other byte is
 		// refused rather than folded here a second way.
@@ -158,60 +152,58 @@ func refuseDuplicateKeys(data []byte) error {
 			return fmt.Errorf("duplicate key %q", key)
 		}
 		seen[folded] = struct{}{}
+		var verr error
 		if folded == "known_instances" {
-			stop, err := boundKnown(dec)
-			if err != nil || stop {
-				return err
-			}
-			continue
+			verr = boundKnown(dec)
+		} else {
+			var skip json.RawMessage
+			verr = dec.Decode(&skip)
 		}
-		var skip json.RawMessage
-		if err := dec.Decode(&skip); err != nil {
-			return nil
+		if verr != nil {
+			return verr
 		}
 	}
 	return nil
 }
 
-// boundKnown consumes the value of known_instances token by token and refuses
-// one with more than MaxKnown elements or a string element longer than MaxName.
-// stop is true when the value is not a plain array of tokens (or a token error
-// occurred): the scan ends and the real decoder judges the document.
-func boundKnown(dec *json.Decoder) (stop bool, err error) {
-	tok, terr := dec.Token()
-	if terr != nil {
-		return true, nil
+// boundKnown consumes the value of known_instances token by token. null or a
+// scalar is consumed and left to the real decoder to refuse with its own
+// message; an array with more than MaxKnown elements, an element that is not a
+// string, or a string that is empty or longer than MaxName is refused here.
+func boundKnown(dec *json.Decoder) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return fmt.Errorf("known_instances: %w", err)
 	}
 	d, isDelim := tok.(json.Delim)
 	if !isDelim {
-		return false, nil // null or a scalar: consumed, the decoder refuses it
+		return nil
 	}
 	if d != '[' {
-		return true, nil
+		return errors.New("known_instances is not an array")
 	}
 	n := 0
 	for dec.More() {
-		tok, terr := dec.Token()
-		if terr != nil {
-			return true, nil
+		tok, err := dec.Token()
+		if err != nil {
+			return fmt.Errorf("known_instances: %w", err)
 		}
 		n++
 		if n > MaxKnown {
-			return true, fmt.Errorf("more than %d known instances", MaxKnown)
+			return fmt.Errorf("more than %d known instances", MaxKnown)
 		}
-		switch v := tok.(type) {
-		case string:
-			if len(v) > MaxName {
-				return true, errors.New("a known instance name is empty or too long")
-			}
-		case json.Delim:
-			return true, nil // a nested value: the decoder refuses it
+		name, isString := tok.(string)
+		if !isString {
+			return errors.New("a known instance is not a string")
+		}
+		if name == "" || len(name) > MaxName {
+			return errors.New("a known instance name is empty or too long")
 		}
 	}
-	if _, terr := dec.Token(); terr != nil { // the closing bracket
-		return true, nil
+	if _, err := dec.Token(); err != nil { // the closing bracket
+		return fmt.Errorf("known_instances: %w", err)
 	}
-	return false, nil
+	return nil
 }
 
 // Collector is what Run needs from the OpenStack side.

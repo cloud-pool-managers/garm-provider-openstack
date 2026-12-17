@@ -212,11 +212,29 @@ func TestKnownInstancesBoundedBeforeDecode(t *testing.T) {
 	assert.ErrorContains(t, err, "empty or too long")
 	_, err = ParseRequest(strings.NewReader(`{"known_instances":["` + long[1:] + `"],` + snapField + `}`))
 	assert.NoError(t, err)
-	// A malformed list is still the real decoder's to refuse.
-	_, err = ParseRequest(strings.NewReader(`{"known_instances":["a",{"b":1}],` + snapField + `}`))
-	assert.Error(t, err)
-	_, err = ParseRequest(strings.NewReader(`{"known_instances":["a"` + `,` + snapField + `}`))
-	assert.Error(t, err)
+	// Each malformed shape has its own refusal, so each guard of the scan is
+	// pinned by its message.
+	for in, want := range map[string]string{
+		`{"known_instances":["a",{"b":1}],` + snapField + `}`: "is not a string",
+		`{"known_instances":["a",1],` + snapField + `}`:       "is not a string",
+		`{"known_instances":["a",null],` + snapField + `}`:    "is not a string",
+		`{"known_instances":{"a":1},` + snapField + `}`:       "is not an array",
+		`{"known_instances":["a"`:                             "known_instances: ",
+		`{"known_instances":`:                                 "known_instances: ",
+		`{"known_instances":["a" "b"],` + snapField + `}`:     "known_instances: ",
+		`{"x":{"a":1,"b"`:                                     "unexpected",
+		`{"x":`:                                               "unexpected",
+		`{1:2}`:                                               "must be a string",
+	} {
+		_, err = ParseRequest(strings.NewReader(in))
+		assert.ErrorContains(t, err, want, in)
+	}
+	// A scalar or null is consumed and refused by the decoder, with its message.
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":7,` + snapField + `}`))
+	assert.ErrorContains(t, err, "cannot unmarshal")
+	// A repeated key after a null list is still found.
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":null,"known_instances":["a"],` + snapField + `}`))
+	assert.ErrorContains(t, err, "duplicate key")
 }
 
 // The snapshot may be ahead of this host's clock by up to MaxSnapshotSkew, no
