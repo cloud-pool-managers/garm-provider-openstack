@@ -151,9 +151,8 @@ func TestSetRefusesInlineProviders(t *testing.T) {
 }
 
 func TestSetReturnsNothingWhenVerificationFails(t *testing.T) {
-	old := verifyEdit
-	defer func() { verifyEdit = old }()
-	verifyEdit = func([]Provider, []byte, int, string) error { return assert.AnError }
+	defer func() { verifyFault = nil }()
+	verifyFault = assert.AnError
 	out, err := Set([]byte(sample), "openstack", "5m")
 	require.ErrorIs(t, err, assert.AnError)
 	assert.Nil(t, out)

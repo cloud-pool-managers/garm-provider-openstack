@@ -254,19 +254,22 @@ func Set(src []byte, name, interval string) ([]byte, error) {
 		lines = append(lines[:b.header+1], append([]string{ins}, lines[b.header+1:]...)...)
 	}
 	out := []byte(strings.Join(lines, ""))
-	if err := verifyEdit(before, out, idx, interval); err != nil {
+	if err := verify(before, out, idx, interval); err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-// verifyEdit is a seam: a test forces the refusal, which no input can reach
-// once Set has produced the edit.
-var verifyEdit = verify
+// verifyFault is a seam: a test sets it to force the refusal, which no input
+// can reach once Set has produced the edit.
+var verifyFault error
 
 // verify re-reads the edited file and checks that only provider idx changed,
 // and that it now carries interval.
 func verify(before []Provider, out []byte, idx int, interval string) error {
+	if verifyFault != nil {
+		return verifyFault
+	}
 	after, err := decode(out)
 	if err != nil {
 		return errors.New("the edited file does not parse: nothing written")
