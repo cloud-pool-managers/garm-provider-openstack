@@ -48,14 +48,15 @@ man page, `-H, --header`: "added in 7.55.0"), which would exclude older distribu
 
 ### Known limitation
 
-The instance token (not the GitHub registration token) is rendered into the script itself. That
-script is written by cloud-init (garm-provider-common `AddFile`) to `/install_runner.sh` with
-mode `0755`, owner `root:root`, and removed by a later `rm -f` run command, so until then every
-local user can read the token there. The provider cannot tighten that mode: the script is run as
-the `runner` user (`su -l -c /install_runner.sh runner`), which needs to read and execute it, and the
-mode comes from the vendored cloud-init file entry, not from a setting. The same token is also
-served in the instance user data by the metadata service, which any local process can query. The
-token is passed to `curl` only through the `0600` files described above.
+The instance token (not the GitHub registration token) is rendered into the script itself. The
+provider rewrites the cloud-config so that `/install_runner.sh` is written `0700` `root:root`, and
+a `chown runner:runner /install_runner.sh` run command, placed right before the
+`su -l -c /install_runner.sh runner` that executes it, hands it to `runner` (the chown is a run
+command because `write_files` runs before the `runner` user is created, in the stock
+`cloud.cfg`, while `runcmd` runs in the final stage). Until the script is removed by the later
+`rm -f`, only `root` and `runner` can read the token there. The same token is also served in the
+instance user data by the metadata service, which any local process can query. The token is passed
+to `curl` only through the `0600` files described above.
 
 ## Build
 

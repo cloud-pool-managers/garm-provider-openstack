@@ -211,7 +211,6 @@ func TestLinuxEmptyOperatorTemplateUsesOurs(t *testing.T) {
 	for name, v := range map[string]string{
 		"null":         `null`,
 		"empty":        `""`,
-		"whitespace":   `" \n\t "`,
 		"base64 blank": `"` + blank + `"`,
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -224,21 +223,135 @@ func TestLinuxEmptyOperatorTemplateUsesOurs(t *testing.T) {
 	}
 }
 
+// "[]" decodes to an empty []byte upstream, so it falls back to the default
+// template: it must count as no template, like a key spelled in another case.
+func TestLinuxArrayAndOtherCaseTemplateKey(t *testing.T) {
+	blank := base64.StdEncoding.EncodeToString([]byte(" \n"))
+	own := "#!/bin/bash\necho operator template"
+	ownB64 := base64.StdEncoding.EncodeToString([]byte(own))
+	for name, tc := range map[string]struct {
+		specs string
+		ours  bool
+	}{
+		"empty array":         {`{"runner_install_template":[]}`, true},
+		"other-case empty":    {`{"Runner_Install_Template":""}`, true},
+		"other-case array":    {`{"RUNNER_INSTALL_TEMPLATE":[]}`, true},
+		"other-case blank":    {`{"Runner_Install_Template":"` + blank + `"}`, true},
+		"other-case operator": {`{"Runner_Install_Template":"` + ownB64 + `"}`, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			spec := secretLinux(false)
+			spec.BootstrapParams.ExtraSpecs = json.RawMessage(tc.specs)
+			script := installScript(t, spec)
+			if tc.ours {
+				assert.Contains(t, script, `-K "$AUTH_CFG"`)
+				assert.NotContains(t, script, "BEARER_TOKEN")
+			} else {
+				assert.Equal(t, own, script)
+			}
+		})
+	}
+}
+
 func TestHasOwnTemplate(t *testing.T) {
 	real := base64.StdEncoding.EncodeToString([]byte("#!/bin/bash\necho hi"))
 	cases := map[string]bool{
-		``:               false,
-		`null`:           false,
-		`""`:             false,
-		`"  "`:           false,
-		`"` + real + `"`: true,
-		`"not base64 !"`: true,
-		`123456`:         true, // not a string: cloudconfig rejects it
-		`{"a":1}`:        true,
+		`{}`:                                         false,
+		`{"a":1}`:                                    false,
+		`{"runner_install_template":null}`:           false,
+		`{"runner_install_template":""}`:             false,
+		`{"runner_install_template":"  "}`:           true, // not base64: upstream errors
+		`{"runner_install_template":[]}`:             false,
+		`{"RUNNER_install_template":[]}`:             false,
+		`{"runner_install_template":"` + real + `"}`: true,
+		`{"Runner_Install_Template":"` + real + `"}`: true,
+		`{"runner_install_template":"not base64 !"}`: true, // cloudconfig rejects it
+		`{"runner_install_template":123}`:            true,
+		`{not json`:                                  true,
 	}
 	for raw, want := range cases {
 		assert.Equal(t, want, hasOwnTemplate(json.RawMessage(raw)), "raw %q", raw)
 	}
+}
+
+// parsedUserData returns the write_files entry and the runcmd list.
+func parsedUserData(t *testing.T, spec *machineSpec) (perm, owner string, runcmd []string) {
+	t.Helper()
+	udata, err := spec.ComposeUserData()
+	require.NoError(t, err)
+	var doc struct {
+		WriteFiles []struct {
+			Path        string `yaml:"path"`
+			Owner       string `yaml:"owner"`
+			Permissions string `yaml:"permissions"`
+		} `yaml:"write_files"`
+		RunCmd []string `yaml:"runcmd"`
+	}
+	require.NoError(t, yaml.Unmarshal(udata, &doc))
+	for _, f := range doc.WriteFiles {
+		if f.Path == "/install_runner.sh" {
+			return f.Permissions, f.Owner, doc.RunCmd
+		}
+	}
+	t.Fatal("no /install_runner.sh in the user data")
+	return
+}
+
+func TestLinuxInstallScriptIsPrivate(t *testing.T) {
+	for _, updates := range []bool{false, true} {
+		spec := secretLinux(false)
+		spec.DisableUpdates = updates
+		perm, owner, cmds := parsedUserData(t, spec)
+		assert.Equal(t, "0700", perm)
+		assert.Equal(t, "root:root", owner, "runner does not exist yet when write_files runs")
+		chown, su, rm := -1, -1, -1
+		for i, c := range cmds {
+			switch c {
+			case "chown runner:runner /install_runner.sh":
+				chown = i
+			case "su -l -c /install_runner.sh runner":
+				su = i
+			case "rm -f /install_runner.sh":
+				rm = i
+			}
+		}
+		require.NotEqual(t, -1, chown, "runcmd %v", cmds)
+		assert.Equal(t, chown+1, su, "chown must come right before su")
+		assert.Greater(t, rm, su)
+	}
+}
+
+func TestWithPrivateInstallScriptFailsClosed(t *testing.T) {
+	for name, doc := range map[string]string{
+		"bad yaml":   "a: [",
+		"no file":    "runcmd:\n- su -l -c /install_runner.sh runner\n",
+		"no su":      "write_files:\n- path: /install_runner.sh\n  permissions: '755'\n",
+		"other file": "write_files:\n- path: /other\n  permissions: '755'\nruncmd:\n- su -l -c /install_runner.sh runner\n",
+	} {
+		_, err := withPrivateInstallScript(doc)
+		assert.Error(t, err, name)
+		if name == "bad yaml" {
+			assert.Contains(t, err.Error(), "parsing cloud-config")
+		}
+	}
+
+	oldPrivate := privateInstallScript
+	privateInstallScript = func(string) (string, error) { return "", assert.AnError }
+	_, err := secretLinux(false).ComposeUserData()
+	privateInstallScript = oldPrivate
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to restrict the install script")
+	ok := "write_files:\n- path: /install_runner.sh\n  permissions: '755'\nruncmd:\n- su -l -c /install_runner.sh runner\n"
+	out, err := withPrivateInstallScript(ok)
+	require.NoError(t, err)
+	assert.Contains(t, out, "chown runner:runner /install_runner.sh")
+	assert.Contains(t, out, `"0700"`)
+
+	old := marshalYAML
+	defer func() { marshalYAML = old }()
+	marshalYAML = func(interface{}) ([]byte, error) { return nil, assert.AnError }
+	_, err = withPrivateInstallScript(ok)
+	assert.Error(t, err)
 }
 
 func TestLinuxKeepsOtherExtraSpecs(t *testing.T) {
@@ -249,6 +362,15 @@ func TestLinuxKeepsOtherExtraSpecs(t *testing.T) {
 	var got map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(out, &got))
 	assert.Contains(t, got, "extra_context")
+	assert.Contains(t, got, "runner_install_template")
+
+	// a blank key in another case is replaced, not left to compete with ours
+	bp.ExtraSpecs = json.RawMessage(`{"Runner_Install_Template":[],"RUNNER_INSTALL_TEMPLATE":""}`)
+	out, err = withTokenSafeInstallTemplate(bp, params.RunnerApplicationDownload{})
+	require.NoError(t, err)
+	got = nil
+	require.NoError(t, json.Unmarshal(out, &got))
+	assert.Len(t, got, 1)
 	assert.Contains(t, got, "runner_install_template")
 
 	bp.ExtraSpecs = json.RawMessage(`{not json`)

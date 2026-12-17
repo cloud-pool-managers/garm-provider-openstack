@@ -371,6 +371,12 @@ func (m *machineSpec) ComposeUserData() ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate userdata: %w", err)
 		}
+		if m.BootstrapParams.OSType == params.Linux {
+			udata, err = privateInstallScript(udata)
+			if err != nil {
+				return nil, fmt.Errorf("failed to restrict the install script: %w", err)
+			}
+		}
 		if m.DisableUpdates && m.BootstrapParams.OSType == params.Linux {
 			udata, err = quiesceApt(udata)
 			if err != nil {

@@ -22,6 +22,7 @@
 package provider
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -203,21 +204,18 @@ success "runner successfully installed" $AGENT_ID
 // null, "" and whitespace-only (raw or once base64-decoded) all make
 // upstream fall back to its default template, which puts the tokens on a
 // command line, so they count as no template.
-func hasOwnTemplate(raw json.RawMessage) bool {
-	if len(raw) == 0 {
-		return false
+//
+// It decodes exactly as upstream's GetSpecs does (a []byte field named
+// runner_install_template, matched case-insensitively by encoding/json), so
+// "[]", null, "" and a blank base64 string are all an empty template.
+func hasOwnTemplate(extraSpecs json.RawMessage) bool {
+	var spec struct {
+		RunnerInstallTemplate []byte `json:"runner_install_template"`
 	}
-	var s string // a JSON null leaves it empty, without an error
-	if err := json.Unmarshal(raw, &s); err != nil {
-		return true // not a string: left for cloudconfig to reject
+	if err := json.Unmarshal(extraSpecs, &spec); err != nil {
+		return true // malformed: left for cloudconfig to reject
 	}
-	if strings.TrimSpace(s) == "" {
-		return false
-	}
-	if dec, err := base64.StdEncoding.DecodeString(s); err == nil && strings.TrimSpace(string(dec)) == "" {
-		return false
-	}
-	return true
+	return len(bytes.TrimSpace(spec.RunnerInstallTemplate)) != 0
 }
 
 // withTokenSafeInstallTemplate returns the extra specs with our install
@@ -233,15 +231,22 @@ func withTokenSafeInstallTemplate(bp params.BootstrapInstance, tools params.Runn
 			return nil, fmt.Errorf("%s has characters outside the safe set for a curl config file", name)
 		}
 	}
-	specs := map[string]json.RawMessage{}
-	if len(bp.ExtraSpecs) > 0 && string(bp.ExtraSpecs) != "null" {
-		if err := json.Unmarshal(bp.ExtraSpecs, &specs); err != nil {
-			// not ours to report: cloudconfig rejects them with its own error
-			return bp.ExtraSpecs, nil
-		}
-	}
-	if hasOwnTemplate(specs["runner_install_template"]) {
+	// hasOwnTemplate is true for anything that does not decode (cloudconfig
+	// then rejects it with its own error), so what follows only sees objects
+	// and null.
+	if len(bp.ExtraSpecs) > 0 && hasOwnTemplate(bp.ExtraSpecs) {
 		return bp.ExtraSpecs, nil
+	}
+	specs := map[string]json.RawMessage{}
+	if len(bp.ExtraSpecs) > 0 {
+		_ = json.Unmarshal(bp.ExtraSpecs, &specs) // cannot fail after the check above
+	}
+	// drop every spelling of the key: encoding/json matches them
+	// case-insensitively, so a stale variant would compete with ours
+	for k := range specs {
+		if strings.EqualFold(k, "runner_install_template") {
+			delete(specs, k)
+		}
 	}
 	// a []byte field is a base64 JSON string; base64 needs no escaping
 	specs["runner_install_template"] = json.RawMessage(`"` + base64.StdEncoding.EncodeToString([]byte(linuxRunnerInstallTemplate)) + `"`)
