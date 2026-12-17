@@ -150,6 +150,15 @@ func TestSetRefusesInlineProviders(t *testing.T) {
 	assert.Contains(t, err.Error(), "cannot be matched")
 }
 
+func TestSetReturnsNothingWhenVerificationFails(t *testing.T) {
+	old := verifyEdit
+	defer func() { verifyEdit = old }()
+	verifyEdit = func([]Provider, []byte, int, string) error { return assert.AnError }
+	out, err := Set([]byte(sample), "openstack", "5m")
+	require.ErrorIs(t, err, assert.AnError)
+	assert.Nil(t, out)
+}
+
 func TestVerify(t *testing.T) {
 	before := []Provider{{"a", "1m"}, {"b", ""}}
 	good := []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"1m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n")
