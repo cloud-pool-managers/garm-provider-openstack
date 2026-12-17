@@ -224,7 +224,8 @@ func TestKnownInstancesBoundedBeforeDecode(t *testing.T) {
 		`{"known_instances":["a" "b"],` + snapField + `}`:     "known_instances: ",
 		`{"x":{"a":1,"b"`:                                     "unexpected",
 		`{"x":`:                                               "unexpected",
-		`{1:2}`:                                               "must be a string",
+		`{1:2}`:                                               "object key: ",
+		`{"known_instances":["a"}`:                            "known_instances: ",
 	} {
 		_, err = ParseRequest(strings.NewReader(in))
 		assert.ErrorContains(t, err, want, in)

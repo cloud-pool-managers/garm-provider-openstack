@@ -136,7 +136,7 @@ func refuseDuplicateKeys(data []byte) error {
 	for dec.More() {
 		kt, err := dec.Token()
 		if err != nil {
-			return err
+			return fmt.Errorf("object key: %w", err)
 		}
 		key, _ := kt.(string) // in key position a token is always a string
 		// encoding/json folds case with Unicode rules (U+017F matches "s", U+212A
