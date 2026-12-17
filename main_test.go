@@ -107,7 +107,7 @@ func TestRunGCOnlyAnswersGarbageCollect(t *testing.T) {
 	handled, code := runGC(context.Background(), env("GarbageCollect"), strings.NewReader(`{"known_instances":["a"],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, &errOut, setup)
 	assert.True(t, handled)
 	assert.Zero(t, code)
-	assert.JSONEq(t, `{"reaped":[],"skipped":0}`, out.String())
+	assert.JSONEq(t, `{"reaped":[],"skipped":0,"failed":[]}`, out.String())
 	assert.Equal(t, 1, setups)
 
 	out.Reset()

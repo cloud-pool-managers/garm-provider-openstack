@@ -51,6 +51,13 @@ type gcCloud struct {
 	deleted []string
 	failDel bool
 	failLst bool
+	// fresh, when it holds a volume, is what GET /volumes/{id} answers instead
+	// of the listed one: the volume changed after the list.
+	fresh map[string]gcVol
+	// gone volumes answer 404 to a read (deleted after the list).
+	gone map[string]bool
+	// onDelete runs when a delete is served.
+	onDelete func()
 }
 
 func volID(n int) string { return fmt.Sprintf("%08d-2222-3333-4444-555555555555", n) }
@@ -110,6 +117,12 @@ func setupGC(t *testing.T, g *gcCloud) *OpenstackClient {
 		defer g.mu.Unlock()
 		for _, v := range g.vols {
 			if v.ID == r.PathValue("id") {
+				if g.gone[v.ID] {
+					break
+				}
+				if f, ok := g.fresh[v.ID]; ok {
+					v = f
+				}
 				w.Header().Set("Content-Type", "application/json")
 				fmt.Fprintf(w, `{"volume":%s}`, body(v))
 				return
@@ -120,6 +133,9 @@ func setupGC(t *testing.T, g *gcCloud) *OpenstackClient {
 	fs.Mux.HandleFunc("DELETE /volumes/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
+		if g.onDelete != nil {
+			g.onDelete()
+		}
 		if g.failDel {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -150,8 +166,96 @@ func gcRun(t *testing.T, g *gcCloud, known ...string) (GCResult, error, *Opensta
 	for _, n := range known {
 		k[n] = struct{}{}
 	}
-	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, Known: k, SnapshotTime: gcSnap()})
+	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, ControllerID: gcCtl, Known: k, SnapshotTime: gcSnap()})
 	return res, err, cli
+}
+
+const gcCtl = "ctl-1"
+
+func withController(m map[string]string, id string) map[string]string {
+	m[ControllerIDKey] = id
+	return m
+}
+
+// A volume stamped for another GARM controller is not ours; unstamped ones
+// keep the host rules.
+func TestGarbageCollectControllerStamp(t *testing.T) {
+	g := &gcCloud{vols: []gcVol{
+		{ID: volID(1), Status: "available", Meta: withController(bootMeta("garm-a", gcHost), gcCtl)},
+		{ID: volID(2), Status: "available", Meta: withController(bootMeta("garm-b", gcHost), "another-controller")},
+		{ID: volID(3), Status: "available", Meta: bootMeta("garm-c", gcHost)},
+		{ID: volID(4), Status: "available", Meta: withController(bootMeta("garm-d", gcHost), "")},
+	}}
+	res, err, _ := gcRun(t, g)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{volID(1), volID(3)}, g.deleted)
+	assert.Len(t, res.Reaped, 2)
+	assert.Zero(t, res.Skipped, "another controller's volumes are not even counted")
+}
+
+// The list is stale once the lock is held: a volume that became in use meanwhile
+// is left alone.
+func TestGarbageCollectRechecksUnderTheLock(t *testing.T) {
+	g := &gcCloud{
+		vols: []gcVol{
+			{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)},
+			{ID: volID(2), Status: "available", Meta: bootMeta("garm-b", gcHost)},
+			{ID: volID(3), Status: "available", Meta: bootMeta("garm-c", gcHost)},
+		},
+		fresh: map[string]gcVol{
+			volID(1): {ID: volID(1), Status: "in-use", Meta: bootMeta("garm-a", gcHost), Attachments: []string{"srv"}},
+			volID(2): {ID: volID(2), Status: "available", Meta: bootMeta("garm-b", gcHost), Attachments: []string{"srv"}},
+			volID(3): {ID: volID(3), Status: "available", Meta: bootMeta("garm-c", "someone-else")},
+		},
+	}
+	res, err, _ := gcRun(t, g)
+	require.NoError(t, err)
+	assert.Empty(t, g.deleted)
+	assert.Empty(t, res.Reaped)
+	assert.Equal(t, 3, res.Skipped)
+}
+
+// A volume deleted between the list and the lock is not an error.
+func TestGarbageCollectVolumeGoneAfterTheList(t *testing.T) {
+	g := &gcCloud{vols: []gcVol{{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)}}}
+	g.gone = map[string]bool{volID(1): true}
+	res, err, _ := gcRun(t, g)
+	require.NoError(t, err)
+	assert.Empty(t, g.deleted)
+	assert.Empty(t, res.Reaped)
+	assert.Empty(t, res.Failed)
+}
+
+// Attempts, not successes, are bounded: failing deletes use the budget too.
+func TestGarbageCollectBoundsAttempts(t *testing.T) {
+	g := &gcCloud{failDel: true}
+	for i := 1; i <= MaxGCReapPerCall+2; i++ {
+		g.vols = append(g.vols, gcVol{ID: volID(i), Status: "available", Meta: bootMeta(fmt.Sprintf("garm-%d", i), gcHost)})
+	}
+	res, err, _ := gcRun(t, g)
+	require.NoError(t, err)
+	assert.Empty(t, res.Reaped)
+	assert.Len(t, res.Failed, MaxGCReapPerCall)
+	assert.Equal(t, 2, res.Skipped)
+}
+
+// Once ctx is done no further delete starts; what was done is reported.
+func TestGarbageCollectStopsWhenContextEnds(t *testing.T) {
+	g := &gcCloud{vols: []gcVol{
+		{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)},
+		{ID: volID(2), Status: "available", Meta: bootMeta("garm-b", gcHost)},
+	}}
+	cli := setupGC(t, g)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// ctx ends while the first delete is in flight: that delete finishes, no
+	// other one starts.
+	g.onDelete = cancel
+	res, err := cli.GarbageCollect(ctx, GCOptions{HostServerID: gcHost, ControllerID: gcCtl, SnapshotTime: gcSnap()})
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, []string{volID(1)}, g.deleted)
+	require.Len(t, res.Reaped, 1)
+	assert.Equal(t, volID(1), res.Reaped[0].ID)
 }
 
 func TestGarbageCollectReapsAnOrphanBootVolume(t *testing.T) {
@@ -382,9 +486,13 @@ func TestGarbageCollectFailures(t *testing.T) {
 	t.Run("delete fails", func(t *testing.T) {
 		g := &gcCloud{failDel: true, vols: []gcVol{{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)}}}
 		res, err, _ := gcRun(t, g)
-		require.Error(t, err)
+		require.NoError(t, err, "the pass ran: the failure is in the result")
 		assert.Empty(t, res.Reaped, "a volume that could not be deleted is not reported reaped")
-		assert.Equal(t, 1, res.Skipped)
+		require.Len(t, res.Failed, 1)
+		assert.Equal(t, volID(1), res.Failed[0].ID)
+		assert.Equal(t, "garm-a", res.Failed[0].Name)
+		assert.NotEmpty(t, res.Failed[0].Error)
+		assert.Equal(t, 0, res.Skipped)
 	})
 	t.Run("unusable lock dir", func(t *testing.T) {
 		// No volume at all: only the lock directory check can fail.
@@ -398,9 +506,11 @@ func TestGarbageCollectFailures(t *testing.T) {
 	t.Run("bad volume id cannot be locked", func(t *testing.T) {
 		g := &gcCloud{vols: []gcVol{{ID: "../etc/passwd", Status: "available", Meta: bootMeta("garm-a", gcHost)}}}
 		res, err, _ := gcRun(t, g)
-		require.Error(t, err)
+		require.NoError(t, err)
 		assert.Empty(t, g.deleted)
 		assert.Empty(t, res.Reaped)
-		assert.Equal(t, 1, res.Skipped)
+		require.Len(t, res.Failed, 1)
+		assert.Equal(t, "../etc/passwd", res.Failed[0].ID)
+		assert.Equal(t, 0, res.Skipped)
 	})
 }

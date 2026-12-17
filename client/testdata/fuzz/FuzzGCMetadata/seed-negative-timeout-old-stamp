@@ -1,0 +1,4 @@
+go test fuzz v1
+string("-9223372036854775808")
+string("1970-01-01T00:00:00Z")
+bool(true)

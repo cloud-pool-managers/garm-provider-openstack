@@ -81,8 +81,11 @@ func ParseRequest(r io.Reader) (Request, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return Request{}, errors.New("stdin is empty")
 	}
+	if err := refuseDuplicateKeys(data); err != nil {
+		return Request{}, fmt.Errorf("invalid stdin: %w", err)
+	}
+	// Unknown fields are ignored: GARM's contract lets the request grow.
 	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
 	var req Request
 	if err := dec.Decode(&req); err != nil {
 		return Request{}, fmt.Errorf("invalid stdin: %w", err)
@@ -113,6 +116,37 @@ func ParseRequest(r io.Reader) (Request, error) {
 		}
 	}
 	return req, nil
+}
+
+// refuseDuplicateKeys refuses a top-level object that repeats a key: the
+// decoder would keep the last one silently, so two known_instances could hide
+// the one a reader of the request believes in. encoding/json also matches keys
+// without regard to case, so the comparison does too. A document that is not an
+// object, or one that is malformed, is left to the real decoder to refuse: a
+// token or value error here is sticky in this decoder, so More reports false
+// and the scan ends without a second place that judges syntax.
+func refuseDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, _ := dec.Token()
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return nil
+	}
+	seen := map[string]struct{}{}
+	for dec.More() {
+		kt, _ := dec.Token()
+		key, ok := kt.(string)
+		if !ok {
+			return nil // a token error leaves nil: the decoder reports it
+		}
+		folded := strings.ToLower(key)
+		if _, dup := seen[folded]; dup {
+			return fmt.Errorf("duplicate key %q", key)
+		}
+		seen[folded] = struct{}{}
+		var skip json.RawMessage
+		_ = dec.Decode(&skip)
+	}
+	return nil
 }
 
 // Collector is what Run needs from the OpenStack side.
@@ -155,7 +189,8 @@ func openStackSetup(
 // and stdout are the command's. It returns an error (so a non-zero exit) when
 // the request is unusable or the pass failed; the request is validated before
 // anything touches OpenStack, so a bad request reaps nothing. The result is
-// written to stdout whenever the pass ran, even if some deletes failed.
+// written to stdout whenever the pass ran; volumes that could not be reaped are
+// listed in its "failed" array and the exit status stays zero.
 func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdout io.Writer, setup Setup) error {
 	configFile := getenv("GARM_PROVIDER_CONFIG_FILE")
 	controllerID := getenv("GARM_CONTROLLER_ID")
@@ -182,6 +217,7 @@ func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdou
 	}
 	res, gcErr := col.GarbageCollect(ctx, client.GCOptions{
 		HostServerID: host,
+		ControllerID: controllerID,
 		Known:        known,
 		SnapshotTime: req.snapshot,
 		DryRun:       strings.TrimSpace(getenv(DryRunEnv)) == "1",
@@ -189,7 +225,10 @@ func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdou
 	if res.Reaped == nil {
 		res.Reaped = []client.GCReaped{}
 	}
-	if gcErr != nil && len(res.Reaped) == 0 && res.Skipped == 0 {
+	if res.Failed == nil {
+		res.Failed = []client.GCFailed{}
+	}
+	if gcErr != nil && len(res.Reaped) == 0 && res.Skipped == 0 && len(res.Failed) == 0 {
 		return gcErr
 	}
 	if err := json.NewEncoder(stdout).Encode(res); err != nil {

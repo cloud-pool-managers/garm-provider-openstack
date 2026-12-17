@@ -110,6 +110,9 @@ func TestParseRequest(t *testing.T) {
 		`{"known_instances":["a","b"],"snapshot_time":"2026-01-01T00:00:00Z"}`:           2,
 		`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`:                  0,
 		"  {\"known_instances\":[\"a\"],\"snapshot_time\":\"2026-01-01T00:00:00Z\"}\n\n": 1,
+		// GARM's contract lets the request grow: unknown fields are ignored.
+		`{"known_instances":["a"],"extra":{"x":[1]},"snapshot_time":"2026-01-01T00:00:00Z"}`: 1,
+		`{"known_instances":[],"extra":1,"snapshot_time":"2026-01-01T00:00:00Z"}`:            0,
 	}
 	for in, n := range ok {
 		req, err := ParseRequest(strings.NewReader(in))
@@ -122,8 +125,11 @@ func TestParseRequest(t *testing.T) {
 		"not json":         {`garbage`, "invalid stdin"},
 		"missing list":     {`{` + snapField + `}`, "missing or null"},
 		"null list":        {`{"known_instances":null,` + snapField + `}`, "missing or null"},
-		"wrong type":       {`{"known_instances":"a",` + snapField + `}`, "invalid stdin"},
-		"unknown field":    {`{"known_instances":[],"extra":1,` + snapField + `}`, "unknown field"},
+		"wrong type":       {`{"known_instances":"a",` + snapField + `}`, "cannot unmarshal"},
+		"duplicate list":   {`{"known_instances":["a"],"known_instances":[],` + snapField + `}`, `duplicate key "known_instances"`},
+		"duplicate (case)": {`{"known_instances":["a"],"Known_Instances":[],` + snapField + `}`, "duplicate key"},
+		"duplicate snap":   {`{"known_instances":[],` + snapField + `,` + snapField + `}`, `duplicate key "snapshot_time"`},
+		"duplicate extra":  {`{"known_instances":[],"x":1,"x":2,` + snapField + `}`, `duplicate key "x"`},
 		"trailing object":  {`{"known_instances":[],` + snapField + `}{"known_instances":[],` + snapField + `}`, "trailing data"},
 		"trailing garbage": {`{"known_instances":[],` + snapField + `} x`, "trailing data"},
 		"empty name":       {`{"known_instances":[""],` + snapField + `}`, "empty or too long"},
@@ -132,7 +138,7 @@ func TestParseRequest(t *testing.T) {
 		"no snapshot":      {`{"known_instances":[]}`, "snapshot_time is missing"},
 		"empty snapshot":   {`{"known_instances":[],"snapshot_time":""}`, "snapshot_time is missing"},
 		"null snapshot":    {`{"known_instances":[],"snapshot_time":null}`, "snapshot_time is missing"},
-		"numeric snapshot": {`{"known_instances":[],"snapshot_time":1767225600}`, "invalid stdin"},
+		"numeric snapshot": {`{"known_instances":[],"snapshot_time":1767225600}`, "cannot unmarshal"},
 		"bad snapshot":     {`{"known_instances":[],"snapshot_time":"yesterday"}`, "not RFC 3339"},
 		"date only":        {`{"known_instances":[],"snapshot_time":"2026-01-01"}`, "not RFC 3339"},
 		"future snapshot":  {`{"known_instances":[],"snapshot_time":"2026-01-01T00:10:01Z"}`, "in the future"},
@@ -140,6 +146,14 @@ func TestParseRequest(t *testing.T) {
 	for name, tc := range bad {
 		_, err := ParseRequest(strings.NewReader(tc[0]))
 		assert.ErrorContains(t, err, tc[1], name)
+	}
+	// Only an object is scanned for duplicate keys; anything else, and any
+	// malformed document, is the decoder's to refuse, with its own message.
+	for _, in := range []string{`["a","b","a","b"]`, `{"a":1,"b"`, `{1:2}`, `{"a":`} {
+		_, err := ParseRequest(strings.NewReader(in))
+		if assert.Error(t, err, in) {
+			assert.NotContains(t, err.Error(), "duplicate", in)
+		}
 	}
 	_, err := ParseRequest(errReader{})
 	assert.ErrorContains(t, err, "failed to read stdin")
@@ -210,8 +224,9 @@ func TestRunReportsTheResult(t *testing.T) {
 	setups := 0
 	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":["a","b"],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(col, "host", nil, &setups))
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"reaped":[{"kind":"volume","id":"v","name":"n","reason":"r"}],"skipped":2}`, out.String())
+	assert.JSONEq(t, `{"reaped":[{"kind":"volume","id":"v","name":"n","reason":"r"}],"skipped":2,"failed":[]}`, out.String())
 	assert.Equal(t, "host", col.opts.HostServerID)
+	assert.Equal(t, goodEnv["GARM_CONTROLLER_ID"], col.opts.ControllerID)
 	assert.Equal(t, map[string]struct{}{"a": {}, "b": {}}, col.opts.Known)
 	assert.False(t, col.opts.DryRun)
 }
@@ -221,7 +236,27 @@ func TestRunEmptyResultIsAnEmptyArray(t *testing.T) {
 	setups := 0
 	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(&fakeCollector{}, "h", nil, &setups))
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"reaped":[],"skipped":0}`, out.String())
+	assert.JSONEq(t, `{"reaped":[],"skipped":0,"failed":[]}`, out.String())
+}
+
+// A pass that ran but could not reap some volumes exits zero and lists them.
+func TestRunFailedVolumesAreReportedWithExitZero(t *testing.T) {
+	col := &fakeCollector{res: client.GCResult{
+		Reaped: []client.GCReaped{{Kind: "volume", ID: "v1", Name: "n1", Reason: "r"}},
+		Failed: []client.GCFailed{{ID: "v2", Name: "n2", Error: "boom"}},
+	}}
+	var out bytes.Buffer
+	setups := 0
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(col, "h", nil, &setups))
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"reaped":[{"kind":"volume","id":"v1","name":"n1","reason":"r"}],"skipped":0,"failed":[{"id":"v2","name":"n2","error":"boom"}]}`, out.String())
+
+	// Nothing reaped and only failures: the pass still ran.
+	col = &fakeCollector{res: client.GCResult{Failed: []client.GCFailed{{ID: "v2", Name: "n2", Error: "boom"}}}, err: errors.New("stopped")}
+	out.Reset()
+	err = Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(col, "h", nil, &setups))
+	require.ErrorContains(t, err, "stopped")
+	assert.Contains(t, out.String(), `"id":"v2"`)
 }
 
 func TestRunDryRunSwitch(t *testing.T) {
@@ -248,7 +283,7 @@ func TestRunRefusesBeforeTouchingOpenStack(t *testing.T) {
 		"empty stdin":     {goodEnv, ``},
 		"missing list":    {goodEnv, `{}`},
 		"invalid json":    {goodEnv, `{`},
-		"unknown field":   {goodEnv, `{"known_instances":[],"x":1}`},
+		"duplicate list":  {goodEnv, `{"known_instances":["a"],"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`},
 		"oversized stdin": {goodEnv, strings.Repeat(" ", MaxStdin+1)},
 	}
 	for name, tc := range cases {
@@ -282,8 +317,8 @@ func TestRunFailureWithoutResultWritesNothing(t *testing.T) {
 	assert.Empty(t, out.String())
 }
 
-// Some deletes failed but others went through: the result is written AND the
-// exit is non-zero.
+// The collector stopped part-way (for example ctx ended): the partial result is
+// written AND the exit is non-zero.
 func TestRunPartialFailureWritesTheResultAndFails(t *testing.T) {
 	col := &fakeCollector{res: client.GCResult{Reaped: []client.GCReaped{{Kind: "volume", ID: "v"}}}, err: errors.New("one delete failed")}
 	setups := 0
@@ -314,6 +349,9 @@ func FuzzParseRequest(f *testing.F) {
 		`{"known_instances":["a"],"snapshot_time":"2026-01-01T00:00:00Z"}`, `{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`, `{}`, ``, `null`, `[]`,
 		`{"known_instances":null}`, `{"known_instances":[""]}`, `{"known_instances":["a"]} x`,
 		`{"known_instances":["\u0000"],"x":1}`, `{"known_instances":[1]}`,
+		`{"known_instances":[],"snapshot_time":"2999-01-01T00:00:00Z"}`,
+		`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00+01:00"}`,
+		`{"known_instances":[],"known_instances":["a"],"snapshot_time":"2026-01-01T00:00:00Z"}`,
 	} {
 		f.Add([]byte(s))
 	}
@@ -321,6 +359,17 @@ func FuzzParseRequest(f *testing.F) {
 		req, err := ParseRequest(bytes.NewReader(data))
 		if err != nil {
 			return
+		}
+		// An accepted request always carries a parsed snapshot, never in the
+		// future beyond the allowed skew: nothing could otherwise be spared.
+		if req.snapshot.IsZero() || req.SnapshotTime == "" {
+			t.Fatalf("accepted a request without a snapshot: %q", data)
+		}
+		if parsed, perr := time.Parse(time.RFC3339, req.SnapshotTime); perr != nil || !parsed.Equal(req.snapshot) {
+			t.Fatalf("snapshot %v does not match %q", req.snapshot, req.SnapshotTime)
+		}
+		if req.snapshot.After(Now().Add(MaxSnapshotSkew)) {
+			t.Fatalf("accepted a snapshot in the future: %v", req.snapshot)
 		}
 		if req.KnownInstances == nil || len(req.KnownInstances) > MaxKnown || len(data) > MaxStdin {
 			t.Fatalf("accepted an unbounded or missing list: %d names, %d bytes", len(req.KnownInstances), len(data))

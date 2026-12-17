@@ -18,10 +18,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/gophercloud/gophercloud/v2"
 	"github.com/gophercloud/gophercloud/v2/openstack/blockstorage/v3/volumes"
 )
 
@@ -44,6 +46,9 @@ type GCOptions struct {
 	// HostServerID is the Nova server id of this GARM host; only volumes
 	// stamped with it are considered.
 	HostServerID string
+	// ControllerID is the GARM controller id; a volume stamped with another one
+	// is never reaped.
+	ControllerID string
 	// Known holds the runner names GARM still knows; a volume of one of them
 	// is never reaped.
 	Known map[string]struct{}
@@ -71,7 +76,21 @@ type GCResult struct {
 	// Skipped counts the volumes stamped for this host, of a runner GARM does
 	// not know, that were left alone (state, age, lock or the per-call bound).
 	Skipped int `json:"skipped"`
+	// Failed lists the volumes whose lock, read or delete failed. The pass ran,
+	// so this is not an error of the command.
+	Failed []GCFailed `json:"failed"`
 }
+
+// GCFailed describes a volume the pass could not reap.
+type GCFailed struct {
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Error string `json:"error"`
+}
+
+// ControllerIDKey is the volume metadata key under which the provider stamps
+// the GARM controller id (the provider package's controllerIDTagName).
+const ControllerIDKey = "garm-controller-id"
 
 // gcTag returns the runner name and the host stamp of a volume tagged by this
 // provider, and which tag it is. A volume with neither tag is not ours.
@@ -130,6 +149,11 @@ func gcCandidate(v volumes.Volume, opts GCOptions) (boot, ok bool) {
 	if !tagged || host == "" || host != opts.HostServerID {
 		return false, false
 	}
+	// A volume stamped for another controller is that controller's. One with no
+	// stamp (made before the provider stamped it) keeps the rules above.
+	if id, stamped := v.Metadata[ControllerIDKey]; stamped && id != opts.ControllerID {
+		return false, false
+	}
 	if _, known := opts.Known[name]; known {
 		return false, false
 	}
@@ -160,7 +184,7 @@ func gcDeletable(v volumes.Volume, boot bool, now, snapshot time.Time) bool {
 // floor, and its lock can be taken. Untagged volumes are never touched. At
 // most MaxGCReapPerCall volumes are handled per call.
 func (o *OpenstackClient) GarbageCollect(ctx context.Context, opts GCOptions) (GCResult, error) {
-	res := GCResult{Reaped: []GCReaped{}}
+	res := GCResult{Reaped: []GCReaped{}, Failed: []GCFailed{}}
 	if opts.HostServerID == "" {
 		return res, errors.New("garbage collect: empty host server id")
 	}
@@ -182,38 +206,60 @@ func (o *OpenstackClient) GarbageCollect(ctx context.Context, opts GCOptions) (G
 	if opts.Now != nil {
 		now = opts.Now()
 	}
-	var errs []error
+	attempted := 0
 	for _, v := range vols {
 		boot, ok := gcCandidate(v, opts)
 		if !ok {
 			continue
 		}
-		if len(res.Reaped) >= MaxGCReapPerCall || !gcDeletable(v, boot, now, opts.SnapshotTime) {
+		// A delete already in flight finishes (discardVolume outlives ctx), but
+		// no new one starts once ctx is done.
+		if cerr := ctx.Err(); cerr != nil {
+			return res, fmt.Errorf("garbage collect: stopped: %w", cerr)
+		}
+		// Attempts, not successes, are bounded: a failing delete costs as much.
+		if attempted >= MaxGCReapPerCall || !gcDeletable(v, boot, now, opts.SnapshotTime) {
 			res.Skipped++
 			continue
 		}
+		name, _, _, _ := gcTag(v)
 		lk, lerr := lockVolume(OfflineLockDir, v.ID)
 		if errors.Is(lerr, ErrVolumeLocked) {
 			res.Skipped++ // a create is working on it
 			continue
 		}
 		if lerr != nil {
-			errs = append(errs, lerr)
+			res.Failed = append(res.Failed, GCFailed{ID: v.ID, Name: name, Error: lerr.Error()})
+			continue
+		}
+		// The list is stale by now: read the volume again under the lock and
+		// decide again, so one that became in use is left alone.
+		fresh, gerr := volumes.Get(ctx, o.volume, v.ID).Extract()
+		if gerr != nil {
+			lk.Release()
+			if gophercloud.ResponseCodeIs(gerr, http.StatusNotFound) {
+				continue // already gone
+			}
+			res.Failed = append(res.Failed, GCFailed{ID: v.ID, Name: name, Error: fmt.Sprintf("failed to read volume: %v", gerr)})
+			continue
+		}
+		boot, ok = gcCandidate(*fresh, opts)
+		if !ok || !gcDeletable(*fresh, boot, now, opts.SnapshotTime) {
+			lk.Release()
 			res.Skipped++
 			continue
 		}
-		name, _, _, _ := gcTag(v)
-		reason := fmt.Sprintf("orphan volume of unknown runner %q, %s, older than %s", name, v.Status, gcAgeFloor(v, boot))
+		attempted++
+		reason := fmt.Sprintf("orphan volume of unknown runner %q, %s, older than %s", name, fresh.Status, gcAgeFloor(*fresh, boot))
 		if opts.DryRun {
 			reason = "dry-run: " + reason
 		} else if derr := o.discardVolume(ctx, v.ID, false); derr != nil {
-			errs = append(errs, derr)
-			res.Skipped++
 			lk.Release()
+			res.Failed = append(res.Failed, GCFailed{ID: v.ID, Name: name, Error: derr.Error()})
 			continue
 		}
 		lk.Release()
 		res.Reaped = append(res.Reaped, GCReaped{Kind: "volume", ID: v.ID, Name: name, Reason: reason})
 	}
-	return res, errors.Join(errs...)
+	return res, nil
 }
