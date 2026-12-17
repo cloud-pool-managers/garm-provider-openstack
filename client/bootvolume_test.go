@@ -183,7 +183,7 @@ func TestBootVolumeStuckCreatingIsLeftAndLogged(t *testing.T) {
 	assert.True(t, f.exists)
 	require.Len(t, logged, 1)
 	assert.Contains(t, logged[0], offVolID)
-	assert.Contains(t, logged[0], "garbage collector")
+	assert.Contains(t, logged[0], "GarbageCollect")
 }
 
 func TestBootVolumeWaitIsBoundedByTheSpecNotByNova(t *testing.T) {

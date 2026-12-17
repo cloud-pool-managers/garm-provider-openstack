@@ -308,7 +308,7 @@ To this end, this provider supports the following extra specs schema:
         "create_timeout_seconds": {
             "type": "integer",
             "minimum": 1,
-            "description": "Seconds to wait for the server to reach ACTIVE. Default is 120. Raise it for boot from volume with large disks."
+            "description": "Seconds to wait for the server to reach ACTIVE. Default is 120. With boot from volume the provider also waits up to this long for the boot volume to become available (5 minutes when unset): the two waits are separate, so the worst case is twice this value. Raise it for boot from volume with large disks."
         },
         "boot_source_snapshot_id": {
             "type": "string",
@@ -402,9 +402,13 @@ With `"boot_from_volume": true` and either `boot_source_snapshot_id` or a pool i
 2. holds an exclusive `flock` on `/run/garm-offline/<volume id>.lock` (same private directory as the offline rename, mode 0700) from the creation until the server create returned;
 3. waits for `available`, bounded by `create_timeout_seconds` (5 minutes when unset);
 4. boots the server from that volume (`source_type=volume`, `delete_on_termination=true`);
-5. on any failure after the volume exists, deletes it in the same call. A volume still `creating` cannot be deleted: it is logged and left to the garbage collector below.
+5. on any failure after the volume exists, deletes it in the same call. A volume still `creating` cannot be deleted: it is logged and left in place, to be reaped by `GarbageCollect` (#33) once that is deployed.
 
-When the host server id cannot be determined (no `provider_server_id`, no metadata service) or the lock directory is unusable, the provider logs it and falls back to the former Nova-built volume (no tags, no cleanup).
+When the host server id cannot be determined (no `provider_server_id`; the metadata service is asked up to 4 times, 2 s apart, before giving up) or the lock directory is unusable, the provider falls back to the former Nova-built volume (no tags, no cleanup). The fallback is not silent: the reason is logged on the provider's stderr AND returned as the `provider_fault` of the instance, which GARM keeps with the runner, so an operator sees which runners have an untagged volume. Fix the cause (set `provider_server_id`, make `/run/garm-offline` private to the garm user) rather than living with the fallback.
+
+Timeouts: `create_timeout_seconds` (T, default 120 for the server, 5 minutes for the volume when unset) now bounds BOTH the wait for the volume to become `available` AND, separately, the wait for the server to reach `ACTIVE`, so one `CreateInstance` can take up to 2 x T plus the API calls, not T. Check that 2 x T stays under GARM's runner bootstrap timeout (`runner_bootstrap_timeout` of the pool, which GARM counts from the instance's creation) and under the provider's `exec_timeout_seconds` in GARM's provider config, otherwise GARM kills the provider process or the runner while the provider is still waiting, and the volume then depends on the cleanup path (a killed process cannot delete it; `GarbageCollect` would). Rule of thumb: `exec_timeout_seconds` > 2 x T + 60.
+
+The boot volume is created without an availability zone (image-sourced volumes in particular): Cinder uses its default, and a Nova availability zone that differs from it is not honoured for the volume. The same holds for snapshot-sourced volumes: the provider sends no zone.
 
 Golden image prerequisites: the offline editor (`internal/winedit`) opens the disk the provider attached (the whole disk, through the `/dev/disk/by-id` device) and walks the chain `GPT` -> one Basic Data partition (type `EBD0A0A2-B9E5-4433-87C0-68B6B72699C7`) -> NTFS, read-only -> the extent map of `/Windows/System32/config/SYSTEM`. It writes ONLY the bytes of that file, through that extent map, flushes the hive and the device, then re-opens and re-reads the hive to check every value. It never formats, never replays a journal and never grows a value, so the image must be prepared as follows:
 

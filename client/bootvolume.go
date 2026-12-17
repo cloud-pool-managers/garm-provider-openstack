@@ -86,7 +86,8 @@ func (s *BootVolumeSpec) validate() error {
 // holds the volume's flock until the server create returned, and boots
 // createOpts' server from it with delete_on_termination. On any failure after
 // the volume exists it is deleted in-path; a volume still in "creating" cannot
-// be deleted: it is logged and left to the garbage collector.
+// be deleted: it is logged and left in place. Volumes from an image carry no
+// availability zone (Cinder picks its default).
 // createOpts.BlockDevice and ImageRef are replaced.
 func (o *OpenstackClient) CreateServerFromOwnVolume(ctx context.Context, createOpts servers.CreateOpts, spec BootVolumeSpec, opts ...CreateOption) (ServerWithExt, error) {
 	if err := spec.validate(); err != nil {
@@ -161,7 +162,7 @@ func (o *OpenstackClient) discardBootVolume(ctx context.Context, volID string) e
 	defer cancel()
 	v, err := volumes.Get(cctx, o.volume, volID).Extract()
 	if err == nil && (v.Status == "creating" || v.Status == "downloading") {
-		offlineLog("garm-provider-openstack: boot volume %s is still %q and cannot be deleted; the garbage collector will reap it once it is available or in error", volID, v.Status)
+		offlineLog("garm-provider-openstack: boot volume %s is still %q and cannot be deleted; it is left in place (it will be reaped by GarbageCollect, once deployed, when it is available or in error)", volID, v.Status)
 		return nil
 	}
 	// A failed read falls through: discardVolume reads again and reports it.

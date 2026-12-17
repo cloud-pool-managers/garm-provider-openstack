@@ -291,6 +291,10 @@ func TestCreateInstance(t *testing.T) {
 
 	instance, err := provider.CreateInstance(ctx, data)
 	assert.NoError(t, err)
+	// This test boots from a volume without a usable host id, so the
+	// provider falls back to Nova's volume and says so on the instance.
+	assert.Contains(t, string(instance.ProviderFault), "NOT tagged")
+	instance.ProviderFault = nil
 	assert.Equal(t, expectedOutput, instance)
 }
 

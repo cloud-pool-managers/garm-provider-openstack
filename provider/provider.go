@@ -191,6 +191,7 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 	}
 
 	var srv client.ServerWithExt
+	var fallbackNote string
 	if spec.OfflineHostname {
 		if OfflineEditor == nil {
 			return params.ProviderInstance{}, errors.New("offline_hostname: this build has no disk editor")
@@ -222,12 +223,13 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
 		}
-	} else if own, ok := a.ownBootVolume(ctx, spec, *image); ok {
+	} else if own, note, ok := a.ownBootVolume(ctx, spec, *image); ok {
 		srv, err = a.cli.CreateServerFromOwnVolume(ctx, srvCreateOpts, own, client.WithActiveTimeout(spec.CreateTimeout))
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
 		}
 	} else {
+		fallbackNote = note
 		createOption, err := spec.GetBootFromVolumeOpts(srvCreateOpts)
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to get boot from volume create options: %w", err)
@@ -237,22 +239,27 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
 		}
 	}
-	return openstackServerToInstance(srv), nil
+	inst := openstackServerToInstance(srv)
+	if fallbackNote != "" {
+		// GARM keeps the provider_fault of the instance it is handed, so the
+		// operator sees the fallback on the runner, not only in the provider's stderr.
+		inst.ProviderFault = []byte(fallbackNote)
+	}
+	return inst, nil
 }
 
 // ownBootVolume returns the spec of the boot volume this provider creates
 // itself (tagged, so the garbage collector can find it if it leaks). It
-// reports false when the GARM host's server id is unknown: the volume could
-// not be stamped, so the create falls back to the volume Nova builds.
-func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec, img images.Image) (client.BootVolumeSpec, bool) {
+// reports false, with a note for the operator, when the GARM host's server id
+// is unknown or the lock directory unusable: the volume could not be stamped
+// or protected, so the create falls back to the untagged volume Nova builds.
+func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec, img images.Image) (client.BootVolumeSpec, string, bool) {
 	if err := client.CheckBootLocks(); err != nil {
-		log.Printf("garm-provider-openstack: boot volume not tagged, falling back to a volume created by Nova: %v", err)
-		return client.BootVolumeSpec{}, false
+		return client.BootVolumeSpec{}, fallbackMessage(err), false
 	}
-	hostID, err := client.OwnServerID(ctx, a.cfg.ProviderServerID, a.cfg.MetadataURL)
+	hostID, err := client.OwnServerIDRetry(ctx, a.cfg.ProviderServerID, a.cfg.MetadataURL)
 	if err != nil {
-		log.Printf("garm-provider-openstack: boot volume not tagged, falling back to a volume created by Nova: %v", err)
-		return client.BootVolumeSpec{}, false
+		return client.BootVolumeSpec{}, fallbackMessage(err), false
 	}
 	own := client.BootVolumeSpec{
 		RunnerName:       spec.BootstrapParams.Name,
@@ -269,7 +276,15 @@ func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec
 	if own.SnapshotID == "" || spec.bootDiskSizeSet {
 		own.SizeGB = int(spec.BootDiskSize)
 	}
-	return own, true
+	return own, "", true
+}
+
+// fallbackMessage words the fallback to the untagged Nova-built boot volume. It
+// is logged and returned as the instance's provider_fault.
+func fallbackMessage(err error) string {
+	msg := fmt.Sprintf("boot volume NOT tagged: the provider fell back to the volume Nova builds, which nothing can garbage collect if the build aborts: %v", err)
+	log.Printf("garm-provider-openstack: %s", msg)
+	return msg
 }
 
 // Delete instance will delete the instance in a provider.
