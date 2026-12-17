@@ -1,0 +1,4 @@
+go test fuzz v1
+string("1e3")
+string("2026-01-01")
+bool(false)

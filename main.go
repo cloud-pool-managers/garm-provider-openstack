@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -25,6 +26,7 @@ import (
 	"github.com/cloudbase/garm-provider-common/execution"
 	commonExecution "github.com/cloudbase/garm-provider-common/execution/common"
 
+	"github.com/cloudbase/garm-provider-openstack/internal/gccmd"
 	"github.com/cloudbase/garm-provider-openstack/provider"
 )
 
@@ -33,9 +35,31 @@ var signals = []os.Signal{
 	syscall.SIGTERM,
 }
 
+// runGC answers GARM_COMMAND=GarbageCollect. handled is false for any other
+// command, which then goes to the garm-provider-common dispatcher.
+func runGC(ctx context.Context, getenv func(string) string, stdin io.Reader, stdout, stderr io.Writer, setup gccmd.Setup) (handled bool, code int) {
+	if getenv("GARM_COMMAND") != gccmd.Command {
+		return false, 0
+	}
+	if err := gccmd.Run(ctx, getenv, stdin, stdout, setup); err != nil {
+		fmt.Fprintf(stderr, "failed to run command: %s\n", err)
+		return true, 1
+	}
+	return true, 0
+}
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), signals...)
 	defer stop()
+
+	// GarbageCollect is not part of garm-provider-common's command set; it is
+	// answered here, before the dispatcher, and needs no GARM_POOL_ID.
+	if handled, code := runGC(ctx, os.Getenv, os.Stdin, os.Stdout, os.Stderr, gccmd.OpenStackSetup); handled {
+		if code != 0 {
+			os.Exit(code)
+		}
+		return
+	}
 
 	executionEnv, err := execution.GetEnvironment()
 	if err != nil {

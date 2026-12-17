@@ -1,0 +1,4 @@
+go test fuzz v1
+string("9223372036854775807")
+string("2999-01-01T00:00:00Z")
+bool(true)
