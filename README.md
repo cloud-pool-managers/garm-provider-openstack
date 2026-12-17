@@ -30,13 +30,33 @@ templates.
 What this guarantees: the GitHub registration token and the Windows logon password are never on a
 command line, because a non-JIT bootstrap is refused.
 
+### Tokens stay off the command line and out of the boot log (Linux)
+
+The upstream Linux template (`garm-provider-common` v0.1.10, `cloudconfig/templates.go`) passes the
+instance bearer token and the `TempDownloadToken` in `curl -H` arguments, and `enable_boot_debug`
+(`set -x`) writes them to the console log. The provider therefore renders its own JIT-only
+adapted copy of that template (`provider/runner_template.go`, Apache 2.0 notice kept) through the
+`runner_install_template` extra spec. Each token is written from a quoted heredoc into a `0600`
+file in a private `mktemp -d` directory, `curl` reads it with `-K` (`header = "Authorization: ..."`),
+`set -x` is only switched on after the files exist, and an `EXIT` trap removes them. The tokens
+must match `[A-Za-z0-9._~+/=-]*`, otherwise the provider refuses to create the instance.
+A pool that sets its own `runner_install_template` extra spec keeps it, and then its safety is
+the operator's.
+
+`curl -K` (`--config`) is used rather than `curl -H @file` because the latter needs curl 7.55.0 (curl
+man page, `-H, --header`: "added in 7.55.0"), which would exclude older distribution images.
+
 ### Known limitation
 
-On Linux the vendored templates (`garm-provider-common` v0.1.10, `cloudconfig/templates.go`) still
-pass the instance bearer token in `curl -H` arguments (lines 37, 49, 63 and 121, the last one
-inside the JIT branch) and the `TempDownloadToken` too (lines 85-86). With `enable_boot_debug`,
-`set -x` also writes them to the boot log. That instance token is already readable from the
-metadata/user data of the instance, and it is not the GitHub registration token.
+The instance token (not the GitHub registration token) is rendered into the script itself. The
+provider rewrites the cloud-config so that `/install_runner.sh` is written `0700` `root:root`, and
+a `chown runner:runner /install_runner.sh` run command, placed right before the
+`su -l -c /install_runner.sh runner` that executes it, hands it to `runner` (the chown is a run
+command because `write_files` runs before the `runner` user is created, in the stock
+`cloud.cfg`, while `runcmd` runs in the final stage). Until the script is removed by the later
+`rm -f`, only `root` and `runner` can read the token there. The same token is also served in the
+instance user data by the metadata service, which any local process can query. The token is passed
+to `curl` only through the `0600` files described above.
 
 ## Build
 
