@@ -47,6 +47,10 @@ type GCOptions struct {
 	// Known holds the runner names GARM still knows; a volume of one of them
 	// is never reaped.
 	Known map[string]struct{}
+	// SnapshotTime is when GARM read the runner list. A volume created at or
+	// after it belongs to a runner GARM could not know yet and is never
+	// reaped. It is required.
+	SnapshotTime time.Time
 	// DryRun lists what would be reaped and deletes nothing.
 	DryRun bool
 	// Now overrides the clock (tests).
@@ -106,10 +110,13 @@ func gcCreated(v volumes.Volume, boot bool) time.Time {
 	if boot {
 		key = BootCreatedKey
 	}
-	if t, err := time.Parse(time.RFC3339, v.Metadata[key]); err == nil {
-		return t
+	created := v.CreatedAt
+	// Anyone can write the stamp, so the later of the two is trusted: a stamp
+	// cannot make a volume look older than Cinder says it is.
+	if t, err := time.Parse(time.RFC3339, v.Metadata[key]); err == nil && t.After(created) {
+		created = t
 	}
-	return v.CreatedAt
+	return created
 }
 
 // gcCandidate decides the tag, host and name rules. It reports whether v is a
@@ -127,7 +134,7 @@ func gcCandidate(v volumes.Volume, opts GCOptions) (boot, ok bool) {
 }
 
 // gcDeletable reports whether the state and the age allow reaping v.
-func gcDeletable(v volumes.Volume, boot bool, now time.Time) bool {
+func gcDeletable(v volumes.Volume, boot bool, now, snapshot time.Time) bool {
 	if v.Status != "available" && !strings.HasPrefix(v.Status, "error") {
 		return false
 	}
@@ -135,7 +142,12 @@ func gcDeletable(v volumes.Volume, boot bool, now time.Time) bool {
 		return false
 	}
 	created := gcCreated(v, boot)
-	return !created.IsZero() && now.Sub(created) >= gcAgeFloor(v, boot)
+	// A volume created at or after GARM's snapshot belongs to a runner GARM
+	// could not list yet.
+	if created.IsZero() || !created.Before(snapshot) {
+		return false
+	}
+	return now.Sub(created) >= gcAgeFloor(v, boot)
 }
 
 // GarbageCollect deletes the boot and offline volumes this host leaked. A
@@ -148,6 +160,9 @@ func (o *OpenstackClient) GarbageCollect(ctx context.Context, opts GCOptions) (G
 	res := GCResult{Reaped: []GCReaped{}}
 	if opts.HostServerID == "" {
 		return res, errors.New("garbage collect: empty host server id")
+	}
+	if opts.SnapshotTime.IsZero() {
+		return res, errors.New("garbage collect: no snapshot time")
 	}
 	if err := prepareLockDir(OfflineLockDir); err != nil {
 		return res, fmt.Errorf("garbage collect: %w", err)
@@ -170,7 +185,7 @@ func (o *OpenstackClient) GarbageCollect(ctx context.Context, opts GCOptions) (G
 		if !ok {
 			continue
 		}
-		if len(res.Reaped) >= MaxGCReapPerCall || !gcDeletable(v, boot, now) {
+		if len(res.Reaped) >= MaxGCReapPerCall || !gcDeletable(v, boot, now, opts.SnapshotTime) {
 			res.Skipped++
 			continue
 		}

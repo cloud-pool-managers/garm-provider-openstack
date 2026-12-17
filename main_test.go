@@ -54,7 +54,7 @@ func TestRunGCOnlyAnswersGarbageCollect(t *testing.T) {
 	assert.Zero(t, setups, "another command must not reach OpenStack")
 
 	var out, errOut bytes.Buffer
-	handled, code := runGC(context.Background(), env("GarbageCollect"), strings.NewReader(`{"known_instances":["a"]}`), &out, &errOut, setup)
+	handled, code := runGC(context.Background(), env("GarbageCollect"), strings.NewReader(`{"known_instances":["a"],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, &errOut, setup)
 	assert.True(t, handled)
 	assert.Zero(t, code)
 	assert.JSONEq(t, `{"reaped":[],"skipped":0}`, out.String())

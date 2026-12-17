@@ -414,7 +414,7 @@ The boot volume is created without an availability zone (image-sourced volumes i
 
 A volume can still leak (a crash between the volume create and the server create, a volume stuck in `creating`). The provider answers the command `GarbageCollect`, which GARM (or an operator) runs with `GARM_COMMAND=GarbageCollect`, `GARM_CONTROLLER_ID`, `GARM_PROVIDER_CONFIG_FILE` and `GARM_INTERFACE_VERSION` set (no `GARM_POOL_ID`). It is handled in `main.go` before the garm-provider-common dispatcher.
 
-* stdin: `{"known_instances":["<runner name>", ...]}`, at most 1 MiB, 50000 names, each 1 to 256 characters, unknown fields and trailing data refused. A missing, empty or invalid stdin makes the command exit non-zero and reap nothing (OpenStack is not even contacted).
+* stdin: `{"known_instances":["<runner name>", ...],"snapshot_time":"<RFC 3339 time at which GARM read its list>"}`, at most 1 MiB, 50000 names, each 1 to 256 characters, unknown fields and trailing data refused. `snapshot_time` is required: it is refused when missing, not RFC 3339, or more than 5 minutes ahead of this host's clock. A missing, empty or invalid stdin makes the command exit non-zero and reap nothing (OpenStack is not even contacted).
 * stdout: `{"reaped":[{"kind":"volume","id":"...","name":"...","reason":"..."}],"skipped":N}`. `skipped` counts volumes stamped for this host, of an unknown runner, that were left alone because of their state, age, lock or the per-call bound. The exit status is non-zero when a delete failed (the result is still written).
 
 A volume is reaped only when ALL of these hold:
@@ -423,7 +423,8 @@ A volume is reaped only when ALL of these hold:
 2. its host stamp (`garm-boot-host` / `garm-offline-host`) equals the Nova server id of this host;
 3. its runner name is NOT in `known_instances`;
 4. its status is `available` or `error*` (never `creating`, `downloading`, `deleting`, `in-use`) and it has no attachment;
-5. it is older than the age floor: for `garm-boot`, the larger of 30 minutes and twice the stamped `garm-boot-timeout` (capped at 24 h) plus 15 minutes; for `garm-offline`, the offline floor. The creation time is the stamp, or Cinder's `created_at` when the stamp is unreadable; no creation time means no reap;
+5. it is older than the age floor: for `garm-boot`, the larger of 30 minutes and twice the stamped `garm-boot-timeout` (capped at 24 h) plus 15 minutes; for `garm-offline`, the offline floor. The creation time is the LATER of the stamp and Cinder's `created_at` (a forged stamp cannot make a volume look older); no creation time means no reap;
+5b. that creation time is strictly BEFORE `snapshot_time`: a volume created at or after GARM's snapshot may belong to a runner that is alive but absent from the list;
 6. the exclusive non-blocking `flock` on `/run/garm-offline/<volume id>.lock` is obtained, so a volume of a call still in flight is never taken.
 
 At most 10 volumes are reaped per call; run it again for more. `GARM_PROVIDER_GC_DRY_RUN=1` lists what would be reaped without deleting anything (the `reason` is prefixed with `dry-run:`). The host id comes from `provider_server_id` or the metadata service, as for the boot volume.

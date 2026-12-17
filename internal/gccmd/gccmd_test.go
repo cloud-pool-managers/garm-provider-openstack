@@ -20,6 +20,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -31,7 +32,7 @@ import (
 func TestRunSetupWithoutCollectorFails(t *testing.T) {
 	setups := 0
 	var out bytes.Buffer
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &out, setupWith(nil, "h", nil, &setups))
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(nil, "h", nil, &setups))
 	require.ErrorContains(t, err, "no collector")
 	assert.Empty(t, out.String())
 }
@@ -82,6 +83,13 @@ func (f *fakeCollector) GarbageCollect(_ context.Context, o client.GCOptions) (c
 
 func env(m map[string]string) func(string) string { return func(k string) string { return m[k] } }
 
+const snapField = `"snapshot_time":"2026-01-01T00:00:00Z"`
+
+// The tests run at 2026-01-01T00:00:00Z.
+func init() {
+	Now = func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) }
+}
+
 var goodEnv = map[string]string{"GARM_PROVIDER_CONFIG_FILE": "/etc/c.toml", "GARM_CONTROLLER_ID": "ctl"}
 
 func setupWith(c Collector, host string, err error, setups *int) Setup {
@@ -93,9 +101,9 @@ func setupWith(c Collector, host string, err error, setups *int) Setup {
 
 func TestParseRequest(t *testing.T) {
 	ok := map[string]int{
-		`{"known_instances":["a","b"]}`:       2,
-		`{"known_instances":[]}`:              0,
-		"  {\"known_instances\":[\"a\"]}\n\n": 1,
+		`{"known_instances":["a","b"],"snapshot_time":"2026-01-01T00:00:00Z"}`:           2,
+		`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`:                  0,
+		"  {\"known_instances\":[\"a\"],\"snapshot_time\":\"2026-01-01T00:00:00Z\"}\n\n": 1,
 	}
 	for in, n := range ok {
 		req, err := ParseRequest(strings.NewReader(in))
@@ -106,15 +114,22 @@ func TestParseRequest(t *testing.T) {
 		"empty":            {``, "stdin is empty"},
 		"blank":            {" \n", "stdin is empty"},
 		"not json":         {`garbage`, "invalid stdin"},
-		"missing list":     {`{}`, "missing or null"},
-		"null list":        {`{"known_instances":null}`, "missing or null"},
-		"wrong type":       {`{"known_instances":"a"}`, "invalid stdin"},
-		"unknown field":    {`{"known_instances":[],"extra":1}`, "unknown field"},
-		"trailing object":  {`{"known_instances":[]}{"known_instances":[]}`, "trailing data"},
-		"trailing garbage": {`{"known_instances":[]} x`, "trailing data"},
-		"empty name":       {`{"known_instances":[""]}`, "empty or too long"},
-		"long name":        {`{"known_instances":["` + strings.Repeat("a", MaxName+1) + `"]}`, "empty or too long"},
+		"missing list":     {`{` + snapField + `}`, "missing or null"},
+		"null list":        {`{"known_instances":null,` + snapField + `}`, "missing or null"},
+		"wrong type":       {`{"known_instances":"a",` + snapField + `}`, "invalid stdin"},
+		"unknown field":    {`{"known_instances":[],"extra":1,` + snapField + `}`, "unknown field"},
+		"trailing object":  {`{"known_instances":[],` + snapField + `}{"known_instances":[],` + snapField + `}`, "trailing data"},
+		"trailing garbage": {`{"known_instances":[],` + snapField + `} x`, "trailing data"},
+		"empty name":       {`{"known_instances":[""],` + snapField + `}`, "empty or too long"},
+		"long name":        {`{"known_instances":["` + strings.Repeat("a", MaxName+1) + `"],` + snapField + `}`, "empty or too long"},
 		"array":            {`[]`, "invalid stdin"},
+		"no snapshot":      {`{"known_instances":[]}`, "snapshot_time is missing"},
+		"empty snapshot":   {`{"known_instances":[],"snapshot_time":""}`, "snapshot_time is missing"},
+		"null snapshot":    {`{"known_instances":[],"snapshot_time":null}`, "snapshot_time is missing"},
+		"numeric snapshot": {`{"known_instances":[],"snapshot_time":1767225600}`, "invalid stdin"},
+		"bad snapshot":     {`{"known_instances":[],"snapshot_time":"yesterday"}`, "not RFC 3339"},
+		"date only":        {`{"known_instances":[],"snapshot_time":"2026-01-01"}`, "not RFC 3339"},
+		"future snapshot":  {`{"known_instances":[],"snapshot_time":"2026-01-01T00:10:01Z"}`, "in the future"},
 	}
 	for name, tc := range bad {
 		_, err := ParseRequest(strings.NewReader(tc[0]))
@@ -130,25 +145,58 @@ func (errReader) Read([]byte) (int, error) { return 0, errors.New("boom") }
 
 func TestParseRequestBounds(t *testing.T) {
 	// Exactly at the limit is read (and refused as invalid JSON padding is fine).
-	pad := strings.Repeat(" ", MaxStdin-len(`{"known_instances":[]}`))
-	_, err := ParseRequest(strings.NewReader(`{"known_instances":[]}` + pad))
+	pad := strings.Repeat(" ", MaxStdin-len(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`))
+	_, err := ParseRequest(strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}` + pad))
 	require.NoError(t, err)
-	_, err = ParseRequest(strings.NewReader(`{"known_instances":[]}` + pad + " "))
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}` + pad + " "))
 	assert.ErrorContains(t, err, "larger than")
 
 	names := strings.Repeat(`"a",`, MaxKnown) + `"a"`
-	_, err = ParseRequest(strings.NewReader(`{"known_instances":[` + names + `]}`))
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":[` + names + `],` + snapField + `}`))
 	assert.ErrorContains(t, err, "more than")
 	names = strings.Repeat(`"a",`, MaxKnown-1) + `"a"`
-	_, err = ParseRequest(strings.NewReader(`{"known_instances":[` + names + `]}`))
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":[` + names + `],` + snapField + `}`))
 	assert.NoError(t, err)
+}
+
+// The snapshot may be ahead of this host's clock by up to MaxSnapshotSkew, no
+// more, and is handed to the collector as parsed.
+func TestSnapshotSkewBoundary(t *testing.T) {
+	for in, ok := range map[string]bool{
+		"2026-01-01T00:05:00Z":      true, // exactly the skew
+		"2026-01-01T00:05:01Z":      false,
+		"2026-01-01T00:00:00Z":      true,
+		"2026-01-01T01:05:00+01:00": true, // same instant as 00:05:00Z
+		"2026-01-01T01:05:01+01:00": false,
+	} {
+		_, err := ParseRequest(strings.NewReader(`{"known_instances":[],"snapshot_time":"` + in + `"}`))
+		if ok {
+			assert.NoError(t, err, in)
+		} else {
+			assert.ErrorContains(t, err, "in the future", in)
+		}
+	}
+}
+
+func TestRunPassesTheSnapshotToTheCollector(t *testing.T) {
+	col := &fakeCollector{}
+	setups := 0
+	require.NoError(t, Run(context.Background(), env(goodEnv),
+		strings.NewReader(`{"known_instances":[],"snapshot_time":"2025-12-31T23:00:00+01:00"}`), &bytes.Buffer{}, setupWith(col, "h", nil, &setups)))
+	assert.True(t, col.opts.SnapshotTime.Equal(time.Date(2025, 12, 31, 22, 0, 0, 0, time.UTC)), col.opts.SnapshotTime.String())
+
+	// A request without the snapshot never reaches OpenStack.
+	setups = 0
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &bytes.Buffer{}, setupWith(col, "h", nil, &setups))
+	require.ErrorContains(t, err, "snapshot_time")
+	assert.Zero(t, setups)
 }
 
 func TestRunReportsTheResult(t *testing.T) {
 	col := &fakeCollector{res: client.GCResult{Reaped: []client.GCReaped{{Kind: "volume", ID: "v", Name: "n", Reason: "r"}}, Skipped: 2}}
 	var out bytes.Buffer
 	setups := 0
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":["a","b"]}`), &out, setupWith(col, "host", nil, &setups))
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":["a","b"],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(col, "host", nil, &setups))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"reaped":[{"kind":"volume","id":"v","name":"n","reason":"r"}],"skipped":2}`, out.String())
 	assert.Equal(t, "host", col.opts.HostServerID)
@@ -159,7 +207,7 @@ func TestRunReportsTheResult(t *testing.T) {
 func TestRunEmptyResultIsAnEmptyArray(t *testing.T) {
 	var out bytes.Buffer
 	setups := 0
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &out, setupWith(&fakeCollector{}, "h", nil, &setups))
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(&fakeCollector{}, "h", nil, &setups))
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"reaped":[],"skipped":0}`, out.String())
 }
@@ -172,7 +220,7 @@ func TestRunDryRunSwitch(t *testing.T) {
 		for k, x := range goodEnv {
 			e[k] = x
 		}
-		require.NoError(t, Run(context.Background(), env(e), strings.NewReader(`{"known_instances":[]}`), &bytes.Buffer{}, setupWith(col, "h", nil, &setups)))
+		require.NoError(t, Run(context.Background(), env(e), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &bytes.Buffer{}, setupWith(col, "h", nil, &setups)))
 		assert.Equal(t, want, col.opts.DryRun, "%q", v)
 	}
 }
@@ -183,8 +231,8 @@ func TestRunRefusesBeforeTouchingOpenStack(t *testing.T) {
 		env   map[string]string
 		stdin string
 	}{
-		"no config file":  {map[string]string{"GARM_CONTROLLER_ID": "c"}, `{"known_instances":[]}`},
-		"no controller":   {map[string]string{"GARM_PROVIDER_CONFIG_FILE": "f"}, `{"known_instances":[]}`},
+		"no config file":  {map[string]string{"GARM_CONTROLLER_ID": "c"}, `{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`},
+		"no controller":   {map[string]string{"GARM_PROVIDER_CONFIG_FILE": "f"}, `{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`},
 		"empty stdin":     {goodEnv, ``},
 		"missing list":    {goodEnv, `{}`},
 		"invalid json":    {goodEnv, `{`},
@@ -208,7 +256,7 @@ func TestRunRefusesBeforeTouchingOpenStack(t *testing.T) {
 func TestRunSetupFailureReapsNothing(t *testing.T) {
 	setups := 0
 	var out bytes.Buffer
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &out, setupWith(nil, "", errors.New("no host"), &setups))
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(nil, "", errors.New("no host"), &setups))
 	require.ErrorContains(t, err, "no host")
 	assert.Empty(t, out.String())
 }
@@ -217,7 +265,7 @@ func TestRunFailureWithoutResultWritesNothing(t *testing.T) {
 	col := &fakeCollector{err: errors.New("list failed")}
 	setups := 0
 	var out bytes.Buffer
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &out, setupWith(col, "h", nil, &setups))
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(col, "h", nil, &setups))
 	require.ErrorContains(t, err, "list failed")
 	assert.Empty(t, out.String())
 }
@@ -228,13 +276,13 @@ func TestRunPartialFailureWritesTheResultAndFails(t *testing.T) {
 	col := &fakeCollector{res: client.GCResult{Reaped: []client.GCReaped{{Kind: "volume", ID: "v"}}}, err: errors.New("one delete failed")}
 	setups := 0
 	var out bytes.Buffer
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &out, setupWith(col, "h", nil, &setups))
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(col, "h", nil, &setups))
 	require.ErrorContains(t, err, "one delete failed")
 	assert.Contains(t, out.String(), `"id":"v"`)
 
 	col = &fakeCollector{res: client.GCResult{Skipped: 1}, err: errors.New("lock failed")}
 	out.Reset()
-	err = Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), &out, setupWith(col, "h", nil, &setups))
+	err = Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), &out, setupWith(col, "h", nil, &setups))
 	require.Error(t, err)
 	assert.Contains(t, out.String(), `"skipped":1`)
 }
@@ -245,13 +293,13 @@ func (failWriter) Write([]byte) (int, error) { return 0, errors.New("closed pipe
 
 func TestRunStdoutFailure(t *testing.T) {
 	setups := 0
-	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[]}`), failWriter{}, setupWith(&fakeCollector{}, "h", nil, &setups))
+	err := Run(context.Background(), env(goodEnv), strings.NewReader(`{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`), failWriter{}, setupWith(&fakeCollector{}, "h", nil, &setups))
 	assert.ErrorContains(t, err, "failed to write the result")
 }
 
 func FuzzParseRequest(f *testing.F) {
 	for _, s := range []string{
-		`{"known_instances":["a"]}`, `{"known_instances":[]}`, `{}`, ``, `null`, `[]`,
+		`{"known_instances":["a"],"snapshot_time":"2026-01-01T00:00:00Z"}`, `{"known_instances":[],"snapshot_time":"2026-01-01T00:00:00Z"}`, `{}`, ``, `null`, `[]`,
 		`{"known_instances":null}`, `{"known_instances":[""]}`, `{"known_instances":["a"]} x`,
 		`{"known_instances":["\u0000"],"x":1}`, `{"known_instances":[1]}`,
 	} {

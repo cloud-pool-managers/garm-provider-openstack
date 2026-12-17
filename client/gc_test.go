@@ -140,6 +140,9 @@ func setupGC(t *testing.T, g *gcCloud) *OpenstackClient {
 	return &OpenstackClient{compute: sc, volume: sc, controllerID: "my-controller-id"}
 }
 
+// gcSnap is a snapshot time after every volume the fakes hold.
+func gcSnap() time.Time { return time.Now().Add(time.Hour) }
+
 func gcRun(t *testing.T, g *gcCloud, known ...string) (GCResult, error, *OpenstackClient) {
 	t.Helper()
 	cli := setupGC(t, g)
@@ -147,7 +150,7 @@ func gcRun(t *testing.T, g *gcCloud, known ...string) (GCResult, error, *Opensta
 	for _, n := range known {
 		k[n] = struct{}{}
 	}
-	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, Known: k})
+	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, Known: k, SnapshotTime: gcSnap()})
 	return res, err, cli
 }
 
@@ -239,6 +242,37 @@ func TestGarbageCollectOfflineUsesItsOwnFloor(t *testing.T) {
 	assert.Len(t, res.Reaped, 1)
 }
 
+// A volume created at or after GARM's snapshot is never reaped, whichever of
+// the stamp and Cinder's created_at says so: its runner may be alive and absent
+// from the list.
+func TestGarbageCollectSparesVolumesCreatedAfterTheSnapshot(t *testing.T) {
+	snapshot := time.Now().Add(-2 * time.Hour).Truncate(time.Second)
+	before := snapshot.Add(-time.Hour).UTC().Format(time.RFC3339)
+	after := snapshot.Add(time.Minute).UTC().Format(time.RFC3339)
+
+	stampAfter := bootMeta("garm-a", gcHost)
+	stampAfter[BootCreatedKey] = after
+	stampExact := bootMeta("garm-b", gcHost)
+	stampExact[BootCreatedKey] = snapshot.UTC().Format(time.RFC3339)
+	cinderAfter := bootMeta("garm-c", gcHost)
+	cinderAfter[BootCreatedKey] = before
+	ok := bootMeta("garm-d", gcHost)
+	ok[BootCreatedKey] = before
+
+	g := &gcCloud{vols: []gcVol{
+		{ID: volID(1), Status: "available", Meta: stampAfter},
+		{ID: volID(2), Status: "available", Meta: stampExact},
+		{ID: volID(3), Status: "available", CreatedAt: snapshot.Add(time.Minute).UTC().Format("2006-01-02T15:04:05.000000"), Meta: cinderAfter},
+		{ID: volID(4), Status: "available", Meta: ok},
+	}}
+	cli := setupGC(t, g)
+	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, SnapshotTime: snapshot})
+	require.NoError(t, err)
+	assert.Equal(t, []string{volID(4)}, g.deleted)
+	assert.Len(t, res.Reaped, 1)
+	assert.Equal(t, 3, res.Skipped)
+}
+
 // Cinder's created_at is used when the stamp is absent or unreadable.
 func TestGarbageCollectFallsBackToCinderCreatedAt(t *testing.T) {
 	m := bootMeta("garm-a", gcHost)
@@ -290,13 +324,13 @@ func TestGarbageCollectSkipsALockedVolume(t *testing.T) {
 	cli := setupGC(t, g)
 	held, err := lockVolume(OfflineLockDir, volID(1))
 	require.NoError(t, err)
-	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost})
+	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, SnapshotTime: gcSnap()})
 	require.NoError(t, err)
 	assert.Empty(t, g.deleted)
 	assert.Equal(t, 1, res.Skipped)
 
 	held.Release()
-	res, err = cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost})
+	res, err = cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, SnapshotTime: gcSnap()})
 	require.NoError(t, err)
 	assert.Len(t, res.Reaped, 1)
 }
@@ -304,7 +338,7 @@ func TestGarbageCollectSkipsALockedVolume(t *testing.T) {
 func TestGarbageCollectDryRunDeletesNothing(t *testing.T) {
 	g := &gcCloud{vols: []gcVol{{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)}}}
 	cli := setupGC(t, g)
-	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, DryRun: true})
+	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, DryRun: true, SnapshotTime: gcSnap()})
 	require.NoError(t, err)
 	assert.Empty(t, g.deleted)
 	require.Len(t, res.Reaped, 1)
@@ -316,7 +350,7 @@ func TestGarbageCollectUsesTheInjectedClock(t *testing.T) {
 	m[BootCreatedKey] = time.Now().UTC().Format(time.RFC3339)
 	g := &gcCloud{vols: []gcVol{{ID: volID(1), Status: "available", Meta: m}}}
 	cli := setupGC(t, g)
-	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, Now: func() time.Time { return time.Now().Add(48 * time.Hour) }})
+	res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, SnapshotTime: gcSnap(), Now: func() time.Time { return time.Now().Add(48 * time.Hour) }})
 	require.NoError(t, err)
 	assert.Len(t, res.Reaped, 1)
 }
@@ -333,9 +367,17 @@ func TestGarbageCollectFailures(t *testing.T) {
 	t.Run("list fails", func(t *testing.T) {
 		g := &gcCloud{failLst: true}
 		cli := setupGC(t, g)
-		_, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost})
+		_, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, SnapshotTime: gcSnap()})
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "failed to list volumes")
+	})
+	t.Run("no snapshot time", func(t *testing.T) {
+		g := &gcCloud{vols: []gcVol{{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)}}}
+		cli := setupGC(t, g)
+		res, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost})
+		require.ErrorContains(t, err, "no snapshot time")
+		assert.Empty(t, g.deleted)
+		assert.Empty(t, res.Reaped)
 	})
 	t.Run("delete fails", func(t *testing.T) {
 		g := &gcCloud{failDel: true, vols: []gcVol{{ID: volID(1), Status: "available", Meta: bootMeta("garm-a", gcHost)}}}
@@ -349,7 +391,7 @@ func TestGarbageCollectFailures(t *testing.T) {
 		g := &gcCloud{}
 		cli := setupGC(t, g)
 		require.NoError(t, os.Chmod(OfflineLockDir, 0o755))
-		_, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost})
+		_, err := cli.GarbageCollect(context.Background(), GCOptions{HostServerID: gcHost, SnapshotTime: gcSnap()})
 		require.Error(t, err)
 		assert.Empty(t, g.deleted)
 	})

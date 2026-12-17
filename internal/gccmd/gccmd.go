@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/config"
@@ -47,7 +48,21 @@ const (
 // Request is the stdin of the command.
 type Request struct {
 	KnownInstances []string `json:"known_instances"`
+	// SnapshotTime is when GARM read its database (RFC 3339). A runner created
+	// after it is absent from KnownInstances while alive, so nothing created
+	// after it may be reaped.
+	SnapshotTime string `json:"snapshot_time"`
+
+	// snapshot is SnapshotTime, parsed by ParseRequest.
+	snapshot time.Time
 }
+
+// MaxSnapshotSkew is how far in the future snapshot_time may be (clock skew
+// between GARM and this host).
+const MaxSnapshotSkew = 5 * time.Minute
+
+// Now is the clock of ParseRequest (tests).
+var Now = time.Now
 
 // ParseRequest decodes and validates the stdin of the command. Anything but a
 // single JSON object with a known_instances array is refused: with a missing
@@ -75,6 +90,17 @@ func ParseRequest(r io.Reader) (Request, error) {
 	if req.KnownInstances == nil {
 		return Request{}, errors.New("invalid stdin: known_instances is missing or null")
 	}
+	if req.SnapshotTime == "" {
+		return Request{}, errors.New("invalid stdin: snapshot_time is missing")
+	}
+	snap, err := time.Parse(time.RFC3339, req.SnapshotTime)
+	if err != nil {
+		return Request{}, fmt.Errorf("invalid stdin: snapshot_time is not RFC 3339: %w", err)
+	}
+	if snap.After(Now().Add(MaxSnapshotSkew)) {
+		return Request{}, errors.New("invalid stdin: snapshot_time is in the future")
+	}
+	req.snapshot = snap
 	if len(req.KnownInstances) > MaxKnown {
 		return Request{}, fmt.Errorf("invalid stdin: more than %d known instances", MaxKnown)
 	}
@@ -154,6 +180,7 @@ func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdou
 	res, gcErr := col.GarbageCollect(ctx, client.GCOptions{
 		HostServerID: host,
 		Known:        known,
+		SnapshotTime: req.snapshot,
 		DryRun:       strings.TrimSpace(getenv(DryRunEnv)) == "1",
 	})
 	if res.Reaped == nil {
