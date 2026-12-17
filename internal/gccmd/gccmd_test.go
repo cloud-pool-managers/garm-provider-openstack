@@ -20,6 +20,7 @@ import (
 	"errors"
 	"log"
 	"os"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -187,6 +188,37 @@ func TestParseRequestBounds(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// known_instances is bounded while it is scanned, before the decoder builds the
+// slice: a request of tiny names at the stdin cap is refused without allocating
+// it, and a long name is refused by the scan too.
+func TestKnownInstancesBoundedBeforeDecode(t *testing.T) {
+	n := (MaxStdin - 200) / 4
+	body := `{"known_instances":[` + strings.Repeat(`"a",`, n) + `"a"],` + snapField + `}`
+	require.LessOrEqual(t, len(body), MaxStdin)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, err := ParseRequest(strings.NewReader(body))
+	runtime.ReadMemStats(&after)
+	assert.ErrorContains(t, err, "more than")
+	// The input itself is read once (about MaxStdin, with the growth of the
+	// buffer); the former decode-then-count path measured 240 MiB at the cap.
+	alloc := after.TotalAlloc - before.TotalAlloc
+	t.Logf("TotalAlloc for a %d byte request: %d MiB", len(body), alloc>>20)
+	assert.Less(t, alloc, uint64(100<<20))
+
+	long := strings.Repeat("x", MaxName+1)
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":["` + long + `"],` + snapField + `}`))
+	assert.ErrorContains(t, err, "empty or too long")
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":["` + long[1:] + `"],` + snapField + `}`))
+	assert.NoError(t, err)
+	// A malformed list is still the real decoder's to refuse.
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":["a",{"b":1}],` + snapField + `}`))
+	assert.Error(t, err)
+	_, err = ParseRequest(strings.NewReader(`{"known_instances":["a"` + `,` + snapField + `}`))
+	assert.Error(t, err)
+}
+
 // The snapshot may be ahead of this host's clock by up to MaxSnapshotSkew, no
 // more, and is handed to the collector as parsed.
 func TestSnapshotSkewBoundary(t *testing.T) {
@@ -266,8 +298,15 @@ func TestRunLogsFailuresAndFailsWhenEveryDeleteFailed(t *testing.T) {
 	out, err := run(client.GCResult{Failed: failed, DeleteAttempts: 1, DeleteFailures: 1})
 	require.ErrorContains(t, err, "all 1 delete(s) failed")
 	assert.JSONEq(t, `{"reaped":[],"skipped":0,"failed":[{"id":"v2","name":"n2","error":"boom"}]}`, out)
-	assert.Contains(t, logs.String(), "volume v2")
+	assert.Contains(t, logs.String(), `volume "v2"`)
 	assert.Contains(t, logs.String(), "boom")
+
+	// A Cinder error with a newline cannot forge a second log line.
+	logs.Reset()
+	_, err = run(client.GCResult{Failed: []client.GCFailed{{ID: "v3", Name: "n3", Error: "bad\n2026/01/01 forged line"}}, DeleteAttempts: 1, DeleteFailures: 1})
+	require.Error(t, err)
+	assert.Equal(t, 1, strings.Count(logs.String(), "\n"), logs.String())
+	assert.Contains(t, logs.String(), `bad\n2026/01/01 forged line`)
 
 	// One delete worked: partial failure, exit zero.
 	_, err = run(client.GCResult{Failed: failed, Reaped: []client.GCReaped{{ID: "v1"}}, DeleteAttempts: 2, DeleteFailures: 1})

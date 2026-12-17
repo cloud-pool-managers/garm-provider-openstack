@@ -125,8 +125,13 @@ func ParseRequest(r io.Reader) (Request, error) {
 // the one a reader of the request believes in. encoding/json also matches keys
 // without regard to case, so the comparison does too. A document that is not an
 // object, or one that is malformed, is left to the real decoder to refuse: a
-// token or value error here is sticky in this decoder, so More reports false
-// and the scan ends without a second place that judges syntax.
+// token or value error here ends the scan at once (the loop returns nil on any
+// error, so it never depends on More to stop) and the real decoder reports it,
+// without a second place that judges syntax.
+//
+// The same walk bounds known_instances token by token: more than MaxKnown
+// names, or a name longer than MaxName, is refused before the real decoder
+// builds the slice, so a request packed with tiny names never allocates it.
 func refuseDuplicateKeys(data []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	tok, _ := dec.Token()
@@ -153,10 +158,60 @@ func refuseDuplicateKeys(data []byte) error {
 			return fmt.Errorf("duplicate key %q", key)
 		}
 		seen[folded] = struct{}{}
+		if folded == "known_instances" {
+			stop, err := boundKnown(dec)
+			if err != nil || stop {
+				return err
+			}
+			continue
+		}
 		var skip json.RawMessage
-		_ = dec.Decode(&skip)
+		if err := dec.Decode(&skip); err != nil {
+			return nil
+		}
 	}
 	return nil
+}
+
+// boundKnown consumes the value of known_instances token by token and refuses
+// one with more than MaxKnown elements or a string element longer than MaxName.
+// stop is true when the value is not a plain array of tokens (or a token error
+// occurred): the scan ends and the real decoder judges the document.
+func boundKnown(dec *json.Decoder) (stop bool, err error) {
+	tok, terr := dec.Token()
+	if terr != nil {
+		return true, nil
+	}
+	d, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return false, nil // null or a scalar: consumed, the decoder refuses it
+	}
+	if d != '[' {
+		return true, nil
+	}
+	n := 0
+	for dec.More() {
+		tok, terr := dec.Token()
+		if terr != nil {
+			return true, nil
+		}
+		n++
+		if n > MaxKnown {
+			return true, fmt.Errorf("more than %d known instances", MaxKnown)
+		}
+		switch v := tok.(type) {
+		case string:
+			if len(v) > MaxName {
+				return true, errors.New("a known instance name is empty or too long")
+			}
+		case json.Delim:
+			return true, nil // a nested value: the decoder refuses it
+		}
+	}
+	if _, terr := dec.Token(); terr != nil { // the closing bracket
+		return true, nil
+	}
+	return false, nil
 }
 
 // Collector is what Run needs from the OpenStack side.
@@ -247,7 +302,7 @@ func Run(ctx context.Context, getenv func(string) string, stdin io.Reader, stdou
 	// surface only when every attempt failed (non-zero exit); a partial
 	// failure is visible only in the stdout JSON and in the next pass.
 	for _, f := range res.Failed {
-		log.Printf("garbage collect: volume %s (runner %q) not reaped: %s", f.ID, f.Name, f.Error)
+		log.Printf("garbage collect: volume %q (runner %q) not reaped: %q", f.ID, f.Name, f.Error)
 	}
 	if err := json.NewEncoder(stdout).Encode(res); err != nil {
 		return fmt.Errorf("failed to write the result: %w", err)
