@@ -251,12 +251,23 @@ task garm:restart                                              # apply it
 `garm:config:gc-interval` fetches the file, edits it locally with the small Go
 program `deploy/gcconfig` (it changes only that key in the named block, keeps
 every other byte, refuses an unknown or duplicated provider name and a duration
-under `1m`, and never prints other values: the file holds secrets), saves the
-old file as `/etc/garm/config.toml.bak-<stamp>`, then installs the new one with
-the owner and mode of the old one through an atomic rename. It does NOT restart
-garm: the change applies only after `task garm:restart`. `INTERVAL=0` disables
-the collection again. The local copies live in `build/` (mode 0700, files 0600)
-and are removed at the end.
+under `1m` other than the exact value `0`, and never prints other values: the
+file holds secrets). Before it returns the edit, the program decodes the old and
+the new file with a TOML decoder and refuses unless they are identical except for
+that one key, so an edit can never land inside a string or another table. The
+task then saves the old file as `/etc/garm/config.toml.bak-<stamp>`, checks that
+the file on the host is still byte for byte the one it read (otherwise it stops
+before writing: someone else edited it), and installs the new one with the owner
+and mode of the old one through an atomic rename. It finishes by listing the
+intervals of the file read back from the host. It does NOT restart garm: the
+change applies only after `task garm:restart`. `INTERVAL=0` writes
+`garbage_collect_interval = "0"` and disables the collection.
+
+The local copies live in `build/` (mode 0700, files 0600) and are removed at the
+end, as are the temporary files on the host (`garm-config.new`,
+`garm-config.orig`, `/etc/garm/config.toml.new`), also after a failure. Backups
+are not pruned: every run adds one `config.toml.bak-<stamp>` (root, same mode as
+the config); remove old ones by hand with `sudo rm` when they pile up.
 
 What the collection may delete is bounded by the provider, not by the interval:
 see the rules in "Orphan volume garbage collection" below.

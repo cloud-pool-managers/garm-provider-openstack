@@ -11,9 +11,9 @@
 // the block of the provider called NAME (replacing the value of an existing key,
 // keeping its indentation and trailing comment; otherwise adding the key right
 // under the [[provider]] header), refuses an unknown or ambiguous NAME, and
-// refuses an interval that is not a Go duration of at least one minute (what
-// GARM itself requires). The result is parsed again and must show the new value
-// for NAME and the same value everywhere else.
+// refuses an interval that is not "0" (disabled) or a Go duration of at least
+// one minute (what GARM itself requires). The result is decoded again with a
+// TOML decoder and must equal the decoded input except for that one key.
 //
 // The config holds secrets (the database passphrase, the JWT secret). Only the
 // provider names and their garbage_collect_interval are ever printed, and a
@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -89,8 +90,12 @@ func List(src []byte) ([]Provider, error) {
 	return decode(src)
 }
 
-// ValidateInterval accepts a Go duration of at least MinInterval.
+// ValidateInterval accepts the exact string "0" (GARM reads it as: collector
+// disabled) or a Go duration of at least MinInterval.
 func ValidateInterval(s string) error {
+	if s == "0" {
+		return nil
+	}
 	d, err := time.ParseDuration(s)
 	if err != nil {
 		return fmt.Errorf("interval %q is not a Go duration such as 30m or 6h", s)
@@ -254,7 +259,7 @@ func Set(src []byte, name, interval string) ([]byte, error) {
 		lines = append(lines[:b.header+1], append([]string{ins}, lines[b.header+1:]...)...)
 	}
 	out := []byte(strings.Join(lines, ""))
-	if err := verify(before, out, idx, interval); err != nil {
+	if err := verify(src, out, idx, interval); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -266,34 +271,105 @@ var verifyFault error
 
 // verify re-reads the edited file and checks that only provider idx changed,
 // and that it now carries interval.
-func verify(before []Provider, out []byte, idx int, interval string) error {
+//
+// The oracle is a real TOML decoder: src and out are both decoded into generic
+// maps, and they must be deeply equal except for Key in provider idx, which must
+// be interval. So an edit that landed inside a string, a table or any other key
+// is refused, whatever the line scanner believed.
+func verify(src, out []byte, idx int, interval string) error {
 	if verifyFault != nil {
 		return verifyFault
 	}
-	after, err := decode(out)
-	if err != nil {
+	var want, got map[string]any
+	if _, err := toml.Decode(string(src), &want); err != nil {
+		return errors.New("the original file does not parse: nothing written")
+	}
+	if _, err := toml.Decode(string(out), &got); err != nil {
 		return errors.New("the edited file does not parse: nothing written")
 	}
-	if len(after) != len(before) {
+	ps, ok := want["provider"].([]map[string]any)
+	if !ok || idx < 0 || idx >= len(ps) {
 		return errors.New("the edited file changed the provider list: nothing written")
 	}
-	for i := range after {
-		want := before[i].Interval
-		if i == idx {
-			want = interval
-		}
-		if after[i].Name != before[i].Name || after[i].Interval != want {
-			return errors.New("the edited file does not carry the expected values: nothing written")
+	ps[idx][Key] = interval
+	if !sameValue(want, got) {
+		return errors.New("the edited file differs from the original beyond the one interval: nothing written")
+	}
+	// GARM matches keys the way the struct decoder does, case-insensitively, and
+	// picks one of two keys that differ only in case at random: a block that
+	// spells the key differently (garbage_colleCt_interval) would keep its old
+	// value beside ours. Refuse any provider with such a pair, then read the
+	// result the way GARM does.
+	for _, p := range got["provider"].([]map[string]any) {
+		seen := map[string]bool{}
+		for k := range p {
+			f := strings.ToLower(k)
+			if seen[f] {
+				return errors.New("a [[provider]] has two keys that differ only in case (a differently spelled key?): nothing written")
+			}
+			seen[f] = true
 		}
 	}
+	ps2, err := decode(out)
+	if err != nil || idx >= len(ps2) || ps2[idx].Interval != interval {
+		return errors.New("the edited file does not carry the new interval for that provider: nothing written")
+	}
 	return nil
+}
+
+// sameValue is deep equality over decoded TOML where NaN equals NaN and
+// datetimes are compared as instants.
+func sameValue(a, b any) bool {
+	switch x := a.(type) {
+	case map[string]any:
+		y, ok := b.(map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for k, v := range x {
+			w, ok := y[k]
+			if !ok || !sameValue(v, w) {
+				return false
+			}
+		}
+		return true
+	case []map[string]any:
+		y, ok := b.([]map[string]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameValue(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case []any:
+		y, ok := b.([]any)
+		if !ok || len(x) != len(y) {
+			return false
+		}
+		for i := range x {
+			if !sameValue(x[i], y[i]) {
+				return false
+			}
+		}
+		return true
+	case float64:
+		y, ok := b.(float64)
+		return ok && (x == y || (x != x && y != y))
+	case time.Time:
+		y, ok := b.(time.Time)
+		return ok && x.Equal(y)
+	}
+	return reflect.DeepEqual(a, b)
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("gcconfig", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	name := fs.String("provider", "", "name of the [[provider]] to edit")
-	interval := fs.String("interval", "", "Go duration, at least 1m")
+	interval := fs.String("interval", "", "Go duration, at least 1m, or 0 to disable")
 	list := fs.Bool("list", false, "print each provider name and its "+Key)
 	if err := fs.Parse(args); err != nil {
 		return 2

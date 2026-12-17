@@ -2,9 +2,13 @@ package main
 
 import (
 	"bytes"
+	"math"
+	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -88,7 +92,8 @@ func TestSetRefusals(t *testing.T) {
 	}{
 		{"unknown provider", sample, "nope", "5m", `no [[provider]] named "nope"`},
 		{"under a minute", sample, "openstack", "59s", "under the minimum"},
-		{"zero", sample, "openstack", "0", "under the minimum"},
+		{"zero seconds", sample, "openstack", "0s", "under the minimum"},
+		{"zero fraction", sample, "openstack", "0.0", "not a Go duration"},
 		{"negative", sample, "openstack", "-5m", "under the minimum"},
 		{"not a duration", sample, "openstack", "5 minutes", "not a Go duration"},
 		{"quote injection", sample, "openstack", `5m"` + "\nx=1", "not a Go duration"},
@@ -158,27 +163,149 @@ func TestSetReturnsNothingWhenVerificationFails(t *testing.T) {
 	assert.Nil(t, out)
 }
 
+func TestSetZeroDisables(t *testing.T) {
+	out := mustSet(t, "[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"5m\"\n", "a", "0")
+	assert.Equal(t, "[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"0\"\n", out)
+	assert.Equal(t, out, mustSet(t, out, "a", "0"))
+}
+
 func TestVerify(t *testing.T) {
-	before := []Provider{{"a", "1m"}, {"b", ""}}
+	src := []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"1m\"\n[[provider]]\nname = \"b\"\n")
 	good := []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"1m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n")
-	require.NoError(t, verify(before, good, 1, "5m"))
+	require.NoError(t, verify(src, good, 1, "5m"))
 
 	cases := map[string]struct {
-		out []byte
-		idx int
-		msg string
+		src, out []byte
+		idx      int
+		msg      string
 	}{
-		"unparsable":    {[]byte("[["), 1, "does not parse"},
-		"fewer":         {[]byte("[[provider]]\nname = \"a\"\n"), 0, "changed the provider list"},
-		"renamed":       {[]byte("[[provider]]\nname = \"x\"\ngarbage_collect_interval = \"1m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n"), 1, "expected values"},
-		"other changed": {[]byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"2m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n"), 1, "expected values"},
-		"target stale":  {good, 0, "expected values"},
+		"unparsable":     {src, []byte("[["), 1, "edited file does not parse"},
+		"bad original":   {[]byte("[["), good, 1, "original file does not parse"},
+		"fewer":          {src, []byte("[[provider]]\nname = \"a\"\n"), 0, "differs from the original"},
+		"renamed":        {src, []byte("[[provider]]\nname = \"x\"\ngarbage_collect_interval = \"1m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n"), 1, "differs from the original"},
+		"other changed":  {src, []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"2m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n"), 1, "differs from the original"},
+		"extra key":      {src, append(append([]byte{}, good...), "x = 1\n"...), 1, "differs from the original"},
+		"target stale":   {src, good, 0, "differs from the original"},
+		"index too high": {src, good, 7, "changed the provider list"},
+		"no providers":   {[]byte("a = 1\n"), []byte("a = 1\n"), 0, "changed the provider list"},
 	}
 	for n, c := range cases {
 		t.Run(n, func(t *testing.T) {
-			err := verify(before, c.out, c.idx, "5m")
+			err := verify(c.src, c.out, c.idx, "5m")
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), c.msg)
+		})
+	}
+}
+
+// Found by FuzzSet (corpus 53113e92278510cc, ae7b92f337495a5b): a differently
+// cased key is read by the decoder as the interval, so a second correctly
+// spelled key is shadowed, or not, at random. The edit is refused.
+func TestSetRefusesADifferentlyCasedKey(t *testing.T) {
+	src := "[[provider]]\nname = \"a\"\ngarbage_colleCt_interval = \"10m\"\n"
+	out, err := Set([]byte(src), "a", "1h")
+	require.Error(t, err)
+	assert.Nil(t, out)
+	assert.Contains(t, err.Error(), "differ only in case")
+}
+
+func TestVerifyRefusesMissingNewIntervalInDecodedView(t *testing.T) {
+	// A claimed interval the edited file does not carry is refused.
+	src := []byte("[[provider]]\nname = \"a\"\n")
+	out := []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"5m\"\n")
+	require.NoError(t, verify(src, out, 0, "5m"))
+	require.Error(t, verify(src, out, 0, "6m"))
+}
+
+func TestSameValue(t *testing.T) {
+	nan := math.NaN()
+	t0 := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	t1 := t0.In(time.FixedZone("x", 3600))
+	assert.True(t, sameValue(nan, nan))
+	assert.False(t, sameValue(nan, 1.0))
+	assert.False(t, sameValue(1.0, "1"))
+	assert.True(t, sameValue(t0, t1))
+	assert.False(t, sameValue(t0, t0.Add(time.Second)))
+	assert.False(t, sameValue(t0, "x"))
+	assert.True(t, sameValue([]any{1, "a"}, []any{1, "a"}))
+	assert.False(t, sameValue([]any{1}, []any{1, 2}))
+	assert.False(t, sameValue([]any{1}, []any{2}))
+	assert.False(t, sameValue([]any{1}, "x"))
+	assert.False(t, sameValue(map[string]any{"a": 1}, map[string]any{"b": 1}))
+	assert.False(t, sameValue(map[string]any{"a": 1}, map[string]any{"a": 2}))
+	assert.False(t, sameValue(map[string]any{"a": 1}, 1))
+	assert.False(t, sameValue([]map[string]any{{"a": 1}}, []map[string]any{{"a": 2}}))
+	assert.False(t, sameValue([]map[string]any{{"a": 1}}, []map[string]any{}))
+	assert.False(t, sameValue([]map[string]any{{"a": 1}}, 1))
+}
+
+// The reviewer's reproduction: a multi-line string whose closing delimiter is
+// escaped makes a per-line scanner believe a string opened and closed, so a
+// [[provider]] header inside the real string is taken for a block. The edit
+// must be refused or land only in provider "b", never inside the string.
+func TestSetNeverEditsInsideAMultilineString(t *testing.T) {
+	src := "[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"5m\"\n" +
+		"[database]\npassphrase = \"\"\"a\\\"\"\"\n" +
+		"[[provider]]\nname = \"zzz\"\ngarbage_collect_interval = \"1m\"\nSECRET-TAIL\n" +
+		"\"\"\"\n" +
+		"[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n" +
+		"desc = \"\"\"ok\"\"\"\n"
+	out, err := Set([]byte(src), "b", "7m")
+	if err != nil {
+		assert.Nil(t, out)
+		return
+	}
+	var before, after map[string]any
+	_, err = toml.Decode(src, &before)
+	require.NoError(t, err)
+	_, err = toml.Decode(string(out), &after)
+	require.NoError(t, err)
+	before["provider"].([]map[string]any)[1][Key] = "7m"
+	assert.True(t, sameValue(before, after))
+}
+
+func TestSetEdgeCases(t *testing.T) {
+	cases := []struct {
+		name, src, prov, iv string
+		refused             bool
+	}{
+		{"comment header", "# [[provider]]\n[[provider]] # c\nname = \"a\"\n[db]\np = \"s\"\n", "a", "5m", false},
+		{"crlf single quoted", "[[provider]]\r\nname = \"a\"\r\ngarbage_collect_interval = '1m' # k\r\n[db]\r\np = \"s\"\r\n", "a", "5m", false},
+		{"inline table key", "[[provider]]\nname = \"a\"\next = { garbage_collect_interval = \"9m\" }\n", "a", "5m", false},
+		{"multiline string with the key", "[[provider]]\nname = \"a\"\nd = \"\"\"\ngarbage_collect_interval = \"9m\"\n\"\"\"\n", "a", "5m", false},
+		{"literal string with quotes", "[[provider]]\nname = \"a\"\nd = '\"\"\"'\n[[provider]]\nname = \"b\"\n", "b", "5m", false},
+		{"array of arrays", "[[provider]]\nname = \"a\"\nm = [\n[1,2],\n]\ngarbage_collect_interval = \"2m\"\n", "a", "5m", false},
+		{"subtable first", "[[provider]]\nname = \"a\"\n[provider.external]\ngarbage_collect_interval = \"9m\"\n", "a", "5m", false},
+		{"59.999s", "[[provider]]\nname = \"a\"\n", "a", "59.999s", true},
+		{"microseconds", "[[provider]]\nname = \"a\"\n", "a", "60000000µs", false},
+		{"quote injection", "[[provider]]\nname = \"a\"\n", "a", "5m\"\nname=\"x", true},
+		{"case differs", "[[provider]]\nname = \"a\"\n", "A", "5m", true},
+		{"name with newline", "[[provider]]\nname = \"a\"\n", "a\n", "5m", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, err := Set([]byte(c.src), c.prov, c.iv)
+			if c.refused {
+				require.Error(t, err)
+				assert.Nil(t, out)
+				return
+			}
+			if err != nil {
+				// A refusal is a safe answer for an unusual layout, never a wrong edit.
+				assert.Nil(t, out)
+				return
+			}
+			var want, got map[string]any
+			_, err = toml.Decode(c.src, &want)
+			require.NoError(t, err)
+			_, err = toml.Decode(string(out), &got)
+			require.NoError(t, err)
+			for _, p := range want["provider"].([]map[string]any) {
+				if p["name"] == c.prov {
+					p[Key] = c.iv
+				}
+			}
+			assert.True(t, sameValue(want, got))
 		})
 	}
 }
@@ -226,19 +353,33 @@ func TestRunIOFailures(t *testing.T) {
 }
 
 func TestMainUsesOsExit(t *testing.T) {
-	old := osExit
-	defer func() { osExit = old }()
+	oldExit, oldArgs := osExit, os.Args
+	defer func() { osExit, os.Args = oldExit, oldArgs }()
 	got := -1
 	osExit = func(c int) { got = c }
+
+	// A flag the program does not define is a usage error: exit 2, from run.
+	os.Args = []string{"gcconfig", "-nope"}
+	main()
+	assert.Equal(t, 2, got)
+
+	// Another argument vector gives another code, so the code comes from run
+	// over os.Args[1:], not from the test binary's own flags.
+	got = -1
+	os.Args = []string{"gcconfig", "-list", "-provider", "a"}
+	main()
+	assert.Equal(t, 2, got)
+	got = -1
+	os.Args = []string{"gcconfig", "-provider", "a"}
 	main()
 	assert.Equal(t, 2, got)
 }
 
 func TestValidateInterval(t *testing.T) {
-	for _, ok := range []string{"1m", "60s", "1h30m", "1.5h", "24h"} {
+	for _, ok := range []string{"0", "1m", "60s", "1h30m", "1.5h", "24h"} {
 		assert.NoError(t, ValidateInterval(ok), ok)
 	}
-	for _, bad := range []string{"", "59s", "1ms", "abc", "5", "-1h"} {
+	for _, bad := range []string{"", "59s", "0s", "00", "+0", "1ms", "abc", "5", "-1h"} {
 		assert.Error(t, ValidateInterval(bad), bad)
 	}
 }
@@ -252,7 +393,42 @@ func TestMultilineStringsAreNotHeaders(t *testing.T) {
 	assert.Len(t, ps, 2)
 }
 
+// oneLineEdit reports whether b is a with exactly one line replaced or one
+// line inserted (lines keep their terminators), or a itself.
+func oneLineEdit(a, b string) bool {
+	la, lb := splitLines([]byte(a)), splitLines([]byte(b))
+	switch {
+	case len(lb) == len(la):
+		d := 0
+		for i := range la {
+			if la[i] != lb[i] {
+				d++
+			}
+		}
+		return d <= 1
+	case len(lb) == len(la)+1:
+		i := 0
+		for i < len(la) && la[i] == lb[i] {
+			i++
+		}
+		return strings.Join(la[i:], "") == strings.Join(lb[i+1:], "")
+	}
+	return false
+}
+
+func TestOneLineEdit(t *testing.T) {
+	assert.True(t, oneLineEdit("a\nb\n", "a\nb\n"))
+	assert.True(t, oneLineEdit("a\nb\n", "a\nX\n"))
+	assert.True(t, oneLineEdit("a\nb\n", "a\nX\nb\n"))
+	assert.False(t, oneLineEdit("a\nb\n", "X\nY\n"))
+	assert.False(t, oneLineEdit("a\nb\n", "a\nX\nY\n"))
+	assert.False(t, oneLineEdit("a\nb\nc\n", "a\nX\nc\nd\n"))
+	assert.False(t, oneLineEdit("a\n", "X\nY\nZ\n"))
+}
+
 func FuzzSet(f *testing.F) {
+	f.Add([]byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"5m\"\n[database]\npassphrase = \"\"\"a\\\"\"\"\n[[provider]]\nname = \"zzz\"\ngarbage_collect_interval = \"1m\"\n\"\"\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n"), "b", "5m")
+	f.Add([]byte(sample), "openstack", "0")
 	f.Add([]byte(sample), "openstack", "30m")
 	f.Add([]byte(sample), "other", "2h")
 	f.Add([]byte("[[provider]]\nname = \"a\"\n"), "a", "1m")
@@ -266,7 +442,34 @@ func FuzzSet(f *testing.F) {
 			}
 			return
 		}
-		// Accepted: the result parses, carries the value, and a second edit is a no-op.
+		// Accepted. Oracle: a real TOML decoder sees the input unchanged except
+		// for the one key of the one provider.
+		var want, got map[string]any
+		if _, err := toml.Decode(string(src), &want); err != nil {
+			t.Fatalf("accepted input does not decode: %v", err)
+		}
+		if _, err := toml.Decode(string(out), &got); err != nil {
+			t.Fatalf("accepted output does not decode: %v", err)
+		}
+		// The program matches keys the way the struct decoder does (case
+		// insensitively), so the provider is found through List, not by map key.
+		n := 0
+		inList, _ := List(src)
+		if ps, ok := want["provider"].([]map[string]any); ok && len(ps) == len(inList) {
+			for i, p := range inList {
+				if p.Name == name {
+					ps[i][Key] = iv
+					n++
+				}
+			}
+		}
+		if n != 1 || !sameValue(want, got) {
+			t.Fatalf("decoded output differs from the decoded input beyond the one key (%d match)", n)
+		}
+		// Bytes: exactly one line replaced, or one line inserted, nothing else.
+		if !oneLineEdit(string(src), string(out)) {
+			t.Fatal("bytes outside one line changed")
+		}
 		ps, err := List(out)
 		if err != nil {
 			t.Fatalf("accepted output does not parse: %v", err)

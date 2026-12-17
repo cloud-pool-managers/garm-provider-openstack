@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("# garm config\n[default]\ncallback_url = \"https://garm.example.org/api/v1/callbacks\"\n\n[database]\nbackend = \"sqlite3\"\npassphrase = \"SECRET-PASSPHRASE-123456789012\"\n\n[jwt_auth]\nsecret = \"SECRET-JWT\"\n\n[[provider]]\nname = \"openstack\"\ndescription = \"first\"\nprovider_type = \"external\"\n  [provider.external]\n  provider_executable = \"/opt/garm/providers.d/openstack/garm-provider-openstack\"\n  config_file = \"/etc/garm/openstack.toml\"\n\n[[provider]]  # the second one\nname = \"other\"\ngarbage_colleCt_interval = \"10m\"   # keep me\ndescription = \"\"\"\n[[;rovider]]\nname = \"decoy\"\n\"\"\"\n")
+string("other")
+string("1h")
