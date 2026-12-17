@@ -178,6 +178,11 @@ func TestSnapshotSkewBoundary(t *testing.T) {
 	}
 }
 
+func TestParseRequestWithoutReader(t *testing.T) {
+	_, err := ParseRequest(nil)
+	assert.ErrorContains(t, err, "stdin is missing")
+}
+
 func TestRunPassesTheSnapshotToTheCollector(t *testing.T) {
 	col := &fakeCollector{}
 	setups := 0

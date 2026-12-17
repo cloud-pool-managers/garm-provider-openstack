@@ -68,6 +68,9 @@ var Now = time.Now
 // single JSON object with a known_instances array is refused: with a missing
 // list every volume would look unknown.
 func ParseRequest(r io.Reader) (Request, error) {
+	if r == nil {
+		return Request{}, errors.New("stdin is missing")
+	}
 	data, err := io.ReadAll(io.LimitReader(r, MaxStdin+1))
 	if err != nil {
 		return Request{}, fmt.Errorf("failed to read stdin: %w", err)

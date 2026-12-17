@@ -113,8 +113,11 @@ func gcCreated(v volumes.Volume, boot bool) time.Time {
 	created := v.CreatedAt
 	// Anyone can write the stamp, so the later of the two is trusted: a stamp
 	// cannot make a volume look older than Cinder says it is.
-	if t, err := time.Parse(time.RFC3339, v.Metadata[key]); err == nil && t.After(created) {
-		created = t
+	t, err := time.Parse(time.RFC3339, v.Metadata[key])
+	if err == nil {
+		if t.After(created) {
+			created = t
+		}
 	}
 	return created
 }
