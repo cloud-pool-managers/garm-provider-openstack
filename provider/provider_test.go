@@ -22,7 +22,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 	"testing"
 
 	"github.com/cloudbase/garm-provider-common/params"
@@ -106,6 +105,7 @@ func TestOpenstackServerToInstanceStatus(t *testing.T) {
 }
 
 func TestCreateInstance(t *testing.T) {
+	withLockDir(t, 0o755) // an unusable lock directory: a deterministic fallback
 	ctx := context.Background()
 	fakeServer := testhelper.SetupHTTP()
 	defer fakeServer.Teardown()
@@ -309,16 +309,20 @@ func TestCreateInstance(t *testing.T) {
 		} `json:"server"`
 	}
 	require.NoError(t, json.Unmarshal(created, &req))
-	assert.True(t, strings.HasPrefix(req.Server.Metadata[UntaggedMetadataKey], "untagged:"), string(created))
+	// Only the fixed reason code reaches the property; the error text (which can
+	// carry a user, a host or a token from metadata_url) stays on stderr and in
+	// the transient provider_fault.
+	assert.Equal(t, "untagged:lock-dir", req.Server.Metadata[UntaggedMetadataKey], string(created))
+	for k, v := range req.Server.Metadata {
+		assert.NotContains(t, v, "mode 755", k)
+		assert.NotContains(t, v, "/run", k)
+		assert.NotContains(t, v, "NOT tagged", k)
+	}
 }
 
 func TestUntaggedValue(t *testing.T) {
-	assert.Equal(t, "untagged:no host id", untaggedValue(fallbackPrefix+"no host id"))
-	// Non-ASCII and control bytes become '?'.
-	assert.Equal(t, "untagged:a??b?c", untaggedValue(fallbackPrefix+"aéb\nc"))
-	long := untaggedValue(fallbackPrefix + strings.Repeat("x", 1000))
-	assert.Len(t, long, maxUntaggedValue)
-	assert.True(t, strings.HasPrefix(long, "untagged:xxx"))
+	assert.Equal(t, "untagged:lock-dir", untaggedValue(reasonLockDir))
+	assert.Equal(t, "untagged:no-host-id", untaggedValue(reasonNoHostID))
 }
 
 func TestDeleteInstance(t *testing.T) {

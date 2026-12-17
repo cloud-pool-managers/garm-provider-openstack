@@ -59,9 +59,10 @@ func TestOwnBootVolumeSnapshot(t *testing.T) {
 	spec := bootSpecFixture()
 	spec.BootSourceSnapshotID = testSnapshotID
 
-	own, note, ok := p.ownBootVolume(context.Background(), spec, images.Image{ID: "img"})
+	own, note, code, ok := p.ownBootVolume(context.Background(), spec, images.Image{ID: "img"})
 	require.True(t, ok)
 	assert.Empty(t, note)
+	assert.Empty(t, code)
 	assert.Equal(t, testSnapshotID, own.SnapshotID)
 	assert.Empty(t, own.ImageID)
 	assert.Equal(t, 80, own.SizeGB)
@@ -77,7 +78,7 @@ func TestOwnBootVolumeSnapshotKeepsTheSnapshotSizeWhenUnset(t *testing.T) {
 	spec.BootSourceSnapshotID = testSnapshotID
 	spec.bootDiskSizeSet = false
 
-	own, _, ok := p.ownBootVolume(context.Background(), spec, images.Image{ID: "img"})
+	own, _, _, ok := p.ownBootVolume(context.Background(), spec, images.Image{ID: "img"})
 	require.True(t, ok)
 	assert.Zero(t, own.SizeGB)
 }
@@ -85,7 +86,7 @@ func TestOwnBootVolumeSnapshotKeepsTheSnapshotSizeWhenUnset(t *testing.T) {
 func TestOwnBootVolumeImage(t *testing.T) {
 	withLockDir(t, 0o700)
 	p := &openstackProvider{cfg: &config.Config{ProviderServerID: bootHostID}}
-	own, _, ok := p.ownBootVolume(context.Background(), bootSpecFixture(), images.Image{ID: "img-1"})
+	own, _, _, ok := p.ownBootVolume(context.Background(), bootSpecFixture(), images.Image{ID: "img-1"})
 	require.True(t, ok)
 	assert.Equal(t, "img-1", own.ImageID)
 	assert.Empty(t, own.SnapshotID)
@@ -95,7 +96,8 @@ func TestOwnBootVolumeImage(t *testing.T) {
 func TestOwnBootVolumeFallsBackWhenHostIsUnknown(t *testing.T) {
 	withLockDir(t, 0o700)
 	p := &openstackProvider{cfg: &config.Config{ProviderServerID: "not-a-uuid"}}
-	_, note, ok := p.ownBootVolume(context.Background(), bootSpecFixture(), images.Image{ID: "img"})
+	_, note, code, ok := p.ownBootVolume(context.Background(), bootSpecFixture(), images.Image{ID: "img"})
+	assert.Equal(t, reasonNoHostID, code)
 	assert.False(t, ok, "an untaggable volume must fall back to the one Nova builds")
 	assert.Contains(t, note, "NOT tagged", "the fallback is reported to the operator")
 	assert.Contains(t, note, "provider_server_id")
@@ -104,7 +106,8 @@ func TestOwnBootVolumeFallsBackWhenHostIsUnknown(t *testing.T) {
 func TestOwnBootVolumeFallsBackWithoutAUsableLockDir(t *testing.T) {
 	withLockDir(t, 0o755)
 	p := &openstackProvider{cfg: &config.Config{ProviderServerID: bootHostID}}
-	_, note, ok := p.ownBootVolume(context.Background(), bootSpecFixture(), images.Image{ID: "img"})
+	_, note, code, ok := p.ownBootVolume(context.Background(), bootSpecFixture(), images.Image{ID: "img"})
+	assert.Equal(t, reasonLockDir, code)
 	assert.False(t, ok)
 	assert.Contains(t, note, "NOT tagged")
 }

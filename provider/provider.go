@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"strings"
 
 	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
 
@@ -224,7 +223,7 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
 		}
-	} else if own, note, ok := a.ownBootVolume(ctx, spec, *image); ok {
+	} else if own, note, code, ok := a.ownBootVolume(ctx, spec, *image); ok {
 		srv, err = a.cli.CreateServerFromOwnVolume(ctx, srvCreateOpts, own, client.WithActiveTimeout(spec.CreateTimeout))
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to create server: %w", err)
@@ -238,7 +237,7 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 		for k, v := range srvCreateOpts.Metadata {
 			meta[k] = v
 		}
-		meta[UntaggedMetadataKey] = untaggedValue(note)
+		meta[UntaggedMetadataKey] = untaggedValue(code)
 		srvCreateOpts.Metadata = meta
 		createOption, err := spec.GetBootFromVolumeOpts(srvCreateOpts)
 		if err != nil {
@@ -266,13 +265,13 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 // reports false, with a note for the operator, when the GARM host's server id
 // is unknown or the lock directory unusable: the volume could not be stamped
 // or protected, so the create falls back to the untagged volume Nova builds.
-func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec, img images.Image) (client.BootVolumeSpec, string, bool) {
+func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec, img images.Image) (client.BootVolumeSpec, string, string, bool) {
 	if err := client.CheckBootLocks(); err != nil {
-		return client.BootVolumeSpec{}, fallbackMessage(err), false
+		return client.BootVolumeSpec{}, fallbackMessage(err), reasonLockDir, false
 	}
 	hostID, err := client.OwnServerIDRetry(ctx, a.cfg.ProviderServerID, a.cfg.MetadataURL)
 	if err != nil {
-		return client.BootVolumeSpec{}, fallbackMessage(err), false
+		return client.BootVolumeSpec{}, fallbackMessage(err), reasonNoHostID, false
 	}
 	own := client.BootVolumeSpec{
 		RunnerName:       spec.BootstrapParams.Name,
@@ -289,7 +288,7 @@ func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec
 	if own.SnapshotID == "" || spec.bootDiskSizeSet {
 		own.SizeGB = int(spec.BootDiskSize)
 	}
-	return own, "", true
+	return own, "", "", true
 }
 
 // fallbackMessage words the fallback to the untagged Nova-built boot volume. It
@@ -303,27 +302,22 @@ func fallbackMessage(err error) string {
 const fallbackPrefix = "boot volume NOT tagged: the provider fell back to the volume Nova builds, which nothing can garbage collect if the build aborts: "
 
 // UntaggedMetadataKey is the server property that records a fallback to the
-// untagged Nova-built boot volume. Its value is "untagged:<short reason>".
+// untagged Nova-built boot volume. Its value is "untagged:<reason code>", the
+// code being "lock-dir" or "no-host-id"; the detail is on stderr only.
 const UntaggedMetadataKey = "garm-boot-volume"
 
-// maxUntaggedValue keeps the property value well under Nova's 255-character
-// metadata limit.
-const maxUntaggedValue = 200
+// The reason codes of a fallback. They are the ONLY reason text that reaches
+// the server property: the guest can read its own metadata, and an error text
+// can carry a user, a host or a query string (a metadata_url with a token).
+// The full error goes to stderr.
+const (
+	reasonLockDir  = "lock-dir"
+	reasonNoHostID = "no-host-id"
+)
 
-// untaggedValue is "untagged:" and the reason of note, reduced to printable
-// ASCII and cut to maxUntaggedValue bytes.
-func untaggedValue(note string) string {
-	reason := strings.TrimPrefix(note, fallbackPrefix)
-	b := make([]byte, 0, maxUntaggedValue)
-	b = append(b, "untagged:"...)
-	for i := 0; i < len(reason) && len(b) < maxUntaggedValue; i++ {
-		c := reason[i]
-		if c < 0x20 || c > 0x7e {
-			c = '?'
-		}
-		b = append(b, c)
-	}
-	return string(b)
+// untaggedValue is "untagged:" and the reason code.
+func untaggedValue(code string) string {
+	return "untagged:" + code
 }
 
 // Delete instance will delete the instance in a provider.
