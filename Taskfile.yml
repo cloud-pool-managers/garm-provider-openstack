@@ -146,6 +146,62 @@ tasks:
       # Named keys only: a fixed -A window could reach [database] and its passphrase.
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo grep -E {{shellQuote (shellQuote "^[[:space:]]*(\\[apiserver[].a-z]*|bind|port|use_tls|certificate|ca_certificate)[[:space:]]*(=|$)")}} /etc/garm/config.toml
 
+  garm:config:providers:
+    desc: "Read-only: show each [[provider]] of /etc/garm/config.toml with its garbage_collect_interval (name and interval only; the secrets of the file are never printed)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - mkdir -p build
+      - chmod 0700 build
+      # The file goes to build/ (mode 0600, removed at the end) and only the
+      # parsed names and intervals come out: see deploy/gcconfig.
+      - defer: rm -f build/garm-config.toml
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cat /etc/garm/config.toml > build/garm-config.toml
+      - chmod 0600 build/garm-config.toml
+      - go run -mod=vendor ./deploy/gcconfig -list < build/garm-config.toml
+
+  garm:config:gc-interval:
+    desc: "Set garbage_collect_interval of one [[provider]] in /etc/garm/config.toml (PROVIDER=<name> INTERVAL=<Go duration, at least 1m, e.g. 30m; INTERVAL=0 disables the collection>). Edits that one key only (deploy/gcconfig, checked against a TOML decoder), keeps a backup config.toml.bak-<stamp> (backups are never pruned), refuses to write if the file changed on the host since it was read, and replaces it atomically with the same owner and mode. It does NOT restart garm: run task garm:restart to apply it. Ends by listing the file as read back from the host; see garm:config:providers"
+    requires:
+      vars: [PROVIDER, INTERVAL, GARM_SSH, GARM_KNOWN_HOSTS]
+    vars:
+      STAMP: '{{now | date "20060102-150405"}}'
+    cmds:
+      - mkdir -p build
+      - chmod 0700 build
+      # Secrets pass through build/ (mode 0600) and the host's home and
+      # /etc/garm: all of them are removed at the end, even on a failure
+      # (the defers run last-in first-out).
+      - defer: rm -f build/garm-config.toml build/garm-config.new.toml build/garm-config.final.toml
+      - defer: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} rm -f garm-config.new garm-config.orig
+      - defer: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo rm -f /etc/garm/config.toml.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cat /etc/garm/config.toml > build/garm-config.toml
+      - chmod 0600 build/garm-config.toml
+      # Validates before anything is written on the host: unknown provider or an invalid interval stops here.
+      - go run -mod=vendor ./deploy/gcconfig -provider {{shellQuote .PROVIDER}} -interval {{shellQuote .INTERVAL}} < build/garm-config.toml > build/garm-config.new.toml
+      - chmod 0600 build/garm-config.new.toml
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cp -p /etc/garm/config.toml {{shellQuote (shellQuote (print "/etc/garm/config.toml.bak-" .STAMP))}}
+      - scp {{.SSH_OPTS}} build/garm-config.new.toml {{shellQuote (print .GARM_SSH ":garm-config.new")}}
+      # The file as it was read, to detect a concurrent edit just before the mv.
+      - scp {{.SSH_OPTS}} build/garm-config.toml {{shellQuote (print .GARM_SSH ":garm-config.orig")}}
+      # Same directory as the target, so the final mv is an atomic rename. Any
+      # leftover config.toml.new is removed first, so nothing can be written
+      # through a planted link; owner and mode are copied from the live file
+      # (-h: never follow a link).
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo rm -f /etc/garm/config.toml.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo install -o root -g root -m 0600 garm-config.new /etc/garm/config.toml.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo chown -h --reference=/etc/garm/config.toml /etc/garm/config.toml.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo chmod --reference=/etc/garm/config.toml /etc/garm/config.toml.new
+      # Lost-update guard: cmp exits 1 when the live file is no longer the one
+      # that was read, which stops the task before the mv.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cmp -s garm-config.orig /etc/garm/config.toml
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo mv -T /etc/garm/config.toml.new /etc/garm/config.toml
+      - echo "garbage_collect_interval written; backup /etc/garm/config.toml.bak-{{.STAMP}}; garm is NOT restarted, run task garm:restart to apply"
+      # The listing comes from the file on the host, not from the local copy.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cat /etc/garm/config.toml > build/garm-config.final.toml
+      - chmod 0600 build/garm-config.final.toml
+      - go run -mod=vendor ./deploy/gcconfig -list < build/garm-config.final.toml
+
   garm:cli:profiles:
     desc: "List the garm-cli profiles on the host (name and URL; GARM_API_URL, when unset, is the current one's URL)"
     requires:
