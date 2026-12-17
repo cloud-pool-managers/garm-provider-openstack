@@ -241,8 +241,9 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 	}
 	inst := openstackServerToInstance(srv)
 	if fallbackNote != "" {
-		// GARM keeps the provider_fault of the instance it is handed, so the
-		// operator sees the fallback on the runner, not only in the provider's stderr.
+		// The provider_fault is transient: GARM overwrites it on the first status
+		// callback or heartbeat (database/sql/instances.go assigns it
+		// unconditionally). The durable signal is the stderr log written above.
 		inst.ProviderFault = []byte(fallbackNote)
 	}
 	return inst, nil
