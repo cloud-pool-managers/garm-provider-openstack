@@ -254,12 +254,21 @@ func Set(src []byte, name, interval string) ([]byte, error) {
 		lines = append(lines[:b.header+1], append([]string{ins}, lines[b.header+1:]...)...)
 	}
 	out := []byte(strings.Join(lines, ""))
+	if err := verify(before, out, idx, interval); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// verify re-reads the edited file and checks that only provider idx changed,
+// and that it now carries interval.
+func verify(before []Provider, out []byte, idx int, interval string) error {
 	after, err := decode(out)
 	if err != nil {
-		return nil, errors.New("the edited file does not parse: nothing written")
+		return errors.New("the edited file does not parse: nothing written")
 	}
 	if len(after) != len(before) {
-		return nil, errors.New("the edited file changed the provider list: nothing written")
+		return errors.New("the edited file changed the provider list: nothing written")
 	}
 	for i := range after {
 		want := before[i].Interval
@@ -267,10 +276,10 @@ func Set(src []byte, name, interval string) ([]byte, error) {
 			want = interval
 		}
 		if after[i].Name != before[i].Name || after[i].Interval != want {
-			return nil, errors.New("the edited file does not carry the expected values: nothing written")
+			return errors.New("the edited file does not carry the expected values: nothing written")
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

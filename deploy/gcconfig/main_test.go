@@ -143,6 +143,38 @@ func TestRunEditWritesTheFileToStdout(t *testing.T) {
 	assert.Equal(t, mustSet(t, sample, "openstack", "30m"), out.String())
 }
 
+func TestSetRefusesInlineProviders(t *testing.T) {
+	out, err := Set([]byte("provider = [{name = \"a\"}]\n"), "a", "5m")
+	require.Error(t, err)
+	assert.Nil(t, out)
+	assert.Contains(t, err.Error(), "cannot be matched")
+}
+
+func TestVerify(t *testing.T) {
+	before := []Provider{{"a", "1m"}, {"b", ""}}
+	good := []byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"1m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n")
+	require.NoError(t, verify(before, good, 1, "5m"))
+
+	cases := map[string]struct {
+		out []byte
+		idx int
+		msg string
+	}{
+		"unparsable":    {[]byte("[["), 1, "does not parse"},
+		"fewer":         {[]byte("[[provider]]\nname = \"a\"\n"), 0, "changed the provider list"},
+		"renamed":       {[]byte("[[provider]]\nname = \"x\"\ngarbage_collect_interval = \"1m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n"), 1, "expected values"},
+		"other changed": {[]byte("[[provider]]\nname = \"a\"\ngarbage_collect_interval = \"2m\"\n[[provider]]\nname = \"b\"\ngarbage_collect_interval = \"5m\"\n"), 1, "expected values"},
+		"target stale":  {good, 0, "expected values"},
+	}
+	for n, c := range cases {
+		t.Run(n, func(t *testing.T) {
+			err := verify(before, c.out, c.idx, "5m")
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), c.msg)
+		})
+	}
+}
+
 func TestRunErrors(t *testing.T) {
 	cases := []struct {
 		name string
@@ -154,6 +186,7 @@ func TestRunErrors(t *testing.T) {
 		{"no flags", nil, sample, 2, "required"},
 		{"missing interval", []string{"-provider", "a"}, sample, 2, "required"},
 		{"bad flag", []string{"-nope"}, sample, 2, "flag provided but not defined"},
+		{"bad flag after valid ones", []string{"-provider", "openstack", "-interval", "5m", "-nope"}, sample, 2, "flag provided but not defined"},
 		{"list with provider", []string{"-list", "-provider", "a"}, sample, 2, "-list takes no"},
 		{"list with interval", []string{"-list", "-interval", "5m"}, sample, 2, "-list takes no"},
 		{"unknown provider", []string{"-provider", "zz", "-interval", "5m"}, sample, 1, "no [[provider]]"},
