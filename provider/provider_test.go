@@ -20,7 +20,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/cloudbase/garm-provider-common/params"
@@ -28,6 +30,7 @@ import (
 	"github.com/gophercloud/gophercloud/v2/testhelper"
 	thclient "github.com/gophercloud/gophercloud/v2/testhelper/client"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/config"
@@ -212,8 +215,10 @@ func TestCreateInstance(t *testing.T) {
 	})
 
 	// Mock the response for server create
+	var created []byte
 	fakeServer.Mux.HandleFunc("/servers", func(w http.ResponseWriter, r *http.Request) {
 		testhelper.TestMethod(t, r, "POST")
+		created, _ = io.ReadAll(r.Body)
 		w.Header().Add("Content-Type", "application/json")
 		w.WriteHeader(http.StatusAccepted)
 		fmt.Fprintf(w, `
@@ -296,6 +301,24 @@ func TestCreateInstance(t *testing.T) {
 	assert.Contains(t, string(instance.ProviderFault), "NOT tagged")
 	instance.ProviderFault = nil
 	assert.Equal(t, expectedOutput, instance)
+
+	// The durable record is a property of the server in the create request.
+	var req struct {
+		Server struct {
+			Metadata map[string]string `json:"metadata"`
+		} `json:"server"`
+	}
+	require.NoError(t, json.Unmarshal(created, &req))
+	assert.True(t, strings.HasPrefix(req.Server.Metadata[UntaggedMetadataKey], "untagged:"), string(created))
+}
+
+func TestUntaggedValue(t *testing.T) {
+	assert.Equal(t, "untagged:no host id", untaggedValue(fallbackPrefix+"no host id"))
+	// Non-ASCII and control bytes become '?'.
+	assert.Equal(t, "untagged:a??b?c", untaggedValue(fallbackPrefix+"aéb\nc"))
+	long := untaggedValue(fallbackPrefix + strings.Repeat("x", 1000))
+	assert.Len(t, long, maxUntaggedValue)
+	assert.True(t, strings.HasPrefix(long, "untagged:xxx"))
 }
 
 func TestDeleteInstance(t *testing.T) {

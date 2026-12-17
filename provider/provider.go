@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/gophercloud/gophercloud/v2/openstack/image/v2/images"
 
@@ -230,6 +231,15 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 		}
 	} else {
 		fallbackNote = note
+		// The durable, operator-visible record of the fallback is a property of the
+		// server itself (GARM discards the provider's stderr on success and
+		// overwrites provider_fault). The map is copied: spec.Properties is shared.
+		meta := make(map[string]string, len(srvCreateOpts.Metadata)+1)
+		for k, v := range srvCreateOpts.Metadata {
+			meta[k] = v
+		}
+		meta[UntaggedMetadataKey] = untaggedValue(note)
+		srvCreateOpts.Metadata = meta
 		createOption, err := spec.GetBootFromVolumeOpts(srvCreateOpts)
 		if err != nil {
 			return params.ProviderInstance{}, fmt.Errorf("failed to get boot from volume create options: %w", err)
@@ -243,7 +253,9 @@ func (a *openstackProvider) CreateInstance(ctx context.Context, bootstrapParams 
 	if fallbackNote != "" {
 		// The provider_fault is transient: GARM overwrites it on the first status
 		// callback or heartbeat (database/sql/instances.go assigns it
-		// unconditionally). The durable signal is the stderr log written above.
+		// unconditionally), and GARM discards the provider's stderr when the call
+		// succeeds. The durable signal is the UntaggedMetadataKey property set on
+		// the server above.
 		inst.ProviderFault = []byte(fallbackNote)
 	}
 	return inst, nil
@@ -283,9 +295,35 @@ func (a *openstackProvider) ownBootVolume(ctx context.Context, spec *machineSpec
 // fallbackMessage words the fallback to the untagged Nova-built boot volume. It
 // is logged and returned as the instance's provider_fault.
 func fallbackMessage(err error) string {
-	msg := fmt.Sprintf("boot volume NOT tagged: the provider fell back to the volume Nova builds, which nothing can garbage collect if the build aborts: %v", err)
+	msg := fallbackPrefix + err.Error()
 	log.Printf("garm-provider-openstack: %s", msg)
 	return msg
+}
+
+const fallbackPrefix = "boot volume NOT tagged: the provider fell back to the volume Nova builds, which nothing can garbage collect if the build aborts: "
+
+// UntaggedMetadataKey is the server property that records a fallback to the
+// untagged Nova-built boot volume. Its value is "untagged:<short reason>".
+const UntaggedMetadataKey = "garm-boot-volume"
+
+// maxUntaggedValue keeps the property value well under Nova's 255-character
+// metadata limit.
+const maxUntaggedValue = 200
+
+// untaggedValue is "untagged:" and the reason of note, reduced to printable
+// ASCII and cut to maxUntaggedValue bytes.
+func untaggedValue(note string) string {
+	reason := strings.TrimPrefix(note, fallbackPrefix)
+	b := make([]byte, 0, maxUntaggedValue)
+	b = append(b, "untagged:"...)
+	for i := 0; i < len(reason) && len(b) < maxUntaggedValue; i++ {
+		c := reason[i]
+		if c < 0x20 || c > 0x7e {
+			c = '?'
+		}
+		b = append(b, c)
+	}
+	return string(b)
 }
 
 // Delete instance will delete the instance in a provider.
