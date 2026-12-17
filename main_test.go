@@ -17,14 +17,62 @@ package main
 import (
 	"bytes"
 	"context"
+	"os"
+	"os/exec"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/cloudbase/garm-provider-openstack/client"
 	"github.com/cloudbase/garm-provider-openstack/internal/gccmd"
 )
+
+// The test binary doubles as the provider: with GARM_TEST_RUN_MAIN=1 it runs
+// main(), so main's own dispatch can be asserted end to end.
+func TestMain(m *testing.M) {
+	if os.Getenv("GARM_TEST_RUN_MAIN") == "1" {
+		main()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func runMain(t *testing.T, command, stdin string) (string, int) {
+	t.Helper()
+	cmd := exec.Command(os.Args[0])
+	cmd.Env = []string{
+		"GARM_TEST_RUN_MAIN=1",
+		"GARM_COMMAND=" + command,
+		"GARM_CONTROLLER_ID=ctl",
+		"GARM_PROVIDER_CONFIG_FILE=/nonexistent/garm-provider.toml",
+		"GARM_INTERFACE_VERSION=v0.1.1",
+	}
+	cmd.Stdin = strings.NewReader(stdin)
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err := cmd.Run()
+	code := 0
+	if err != nil {
+		ee, ok := err.(*exec.ExitError)
+		require.True(t, ok, err)
+		code = ee.ExitCode()
+	}
+	return out.String(), code
+}
+
+func TestMainDispatch(t *testing.T) {
+	// GarbageCollect is answered by main itself, before the dispatcher.
+	out, code := runMain(t, "GarbageCollect", "not json")
+	assert.Equal(t, 1, code, out)
+	assert.Contains(t, out, "failed to run command")
+
+	// Any other command goes on to the dispatcher, which cannot start here.
+	out, code = runMain(t, "CreateInstance", "{}")
+	assert.NotZero(t, code, out)
+	assert.NotContains(t, out, "failed to run command")
+}
 
 type fakeCollector struct{ calls int }
 
