@@ -146,6 +146,49 @@ tasks:
       # Named keys only: a fixed -A window could reach [database] and its passphrase.
       - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo grep -E {{shellQuote (shellQuote "^[[:space:]]*(\\[apiserver[].a-z]*|bind|port|use_tls|certificate|ca_certificate)[[:space:]]*(=|$)")}} /etc/garm/config.toml
 
+  garm:config:providers:
+    desc: "Read-only: show each [[provider]] of /etc/garm/config.toml with its garbage_collect_interval (name and interval only; the secrets of the file are never printed)"
+    requires:
+      vars: [GARM_SSH, GARM_KNOWN_HOSTS]
+    cmds:
+      - mkdir -p build
+      - chmod 0700 build
+      # The file goes to build/ (mode 0600, removed at the end) and only the
+      # parsed names and intervals come out: see deploy/gcconfig.
+      - defer: rm -f build/garm-config.toml
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cat /etc/garm/config.toml > build/garm-config.toml
+      - chmod 0600 build/garm-config.toml
+      - go run -mod=vendor ./deploy/gcconfig -list < build/garm-config.toml
+
+  garm:config:gc-interval:
+    desc: "Set garbage_collect_interval of one [[provider]] in /etc/garm/config.toml (PROVIDER=<name> INTERVAL=<Go duration, at least 1m, e.g. 30m>). Edits that one key only (deploy/gcconfig), keeps a backup config.toml.bak-<stamp> and replaces the file atomically with the same owner and mode. It does NOT restart garm: run task garm:restart to apply it. Remove the interval by hand to disable the collection (absent or 0 = off); see garm:config:providers"
+    requires:
+      vars: [PROVIDER, INTERVAL, GARM_SSH, GARM_KNOWN_HOSTS]
+    vars:
+      STAMP: '{{now | date "20060102-150405"}}'
+    cmds:
+      - mkdir -p build
+      - chmod 0700 build
+      # Secrets pass through build/ (mode 0600) and the host's home: both are
+      # removed at the end, even on a failure.
+      - defer: rm -f build/garm-config.toml build/garm-config.new.toml
+      - defer: ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} rm -f garm-config.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cat /etc/garm/config.toml > build/garm-config.toml
+      - chmod 0600 build/garm-config.toml
+      # Validates before anything is written on the host: unknown provider or an interval under 1m stops here.
+      - go run -mod=vendor ./deploy/gcconfig -provider {{shellQuote .PROVIDER}} -interval {{shellQuote .INTERVAL}} < build/garm-config.toml > build/garm-config.new.toml
+      - chmod 0600 build/garm-config.new.toml
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo cp -p /etc/garm/config.toml {{shellQuote (shellQuote (print "/etc/garm/config.toml.bak-" .STAMP))}}
+      - scp {{.SSH_OPTS}} build/garm-config.new.toml {{shellQuote (print .GARM_SSH ":garm-config.new")}}
+      # Same directory as the target, so the final mv is an atomic rename; owner
+      # and mode are copied from the live file.
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo install -o root -g root -m 0600 garm-config.new /etc/garm/config.toml.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo chown --reference=/etc/garm/config.toml /etc/garm/config.toml.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo chmod --reference=/etc/garm/config.toml /etc/garm/config.toml.new
+      - ssh {{.SSH_OPTS}} {{shellQuote .GARM_SSH}} sudo mv -T /etc/garm/config.toml.new /etc/garm/config.toml
+      - echo "garbage_collect_interval written; backup /etc/garm/config.toml.bak-{{.STAMP}}; garm is NOT restarted, run task garm:restart to apply"
+      - go run -mod=vendor ./deploy/gcconfig -list < build/garm-config.new.toml
+
   garm:cli:profiles:
     desc: "List the garm-cli profiles on the host (name and URL; GARM_API_URL, when unset, is the current one's URL)"
     requires:

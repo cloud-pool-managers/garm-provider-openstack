@@ -235,6 +235,32 @@ shows `systemctl status garm` and the active binaries; on a failure, read
 `garm:logs` and consider `garm:rollback`. `garm:config:apiserver` shows the
 listen address, port and certificate lines, and `garm:cli:profiles` the URL to use.
 
+#### Enabling the garbage-collect interval
+
+garm (v0.101.0 and later) runs the provider command `GarbageCollect` every
+`garbage_collect_interval` of a `[[provider]]` block of `/etc/garm/config.toml`:
+a Go duration of at least `1m`; `0` or an absent key disables it. Two tasks
+handle it, so nobody edits the file by hand over ssh:
+
+```
+task garm:config:providers                                     # name and interval of each [[provider]], nothing else
+task garm:config:gc-interval PROVIDER=openstack INTERVAL=30m   # set the key in that block
+task garm:restart                                              # apply it
+```
+
+`garm:config:gc-interval` fetches the file, edits it locally with the small Go
+program `deploy/gcconfig` (it changes only that key in the named block, keeps
+every other byte, refuses an unknown or duplicated provider name and a duration
+under `1m`, and never prints other values: the file holds secrets), saves the
+old file as `/etc/garm/config.toml.bak-<stamp>`, then installs the new one with
+the owner and mode of the old one through an atomic rename. It does NOT restart
+garm: the change applies only after `task garm:restart`. `INTERVAL=0` disables
+the collection again. The local copies live in `build/` (mode 0700, files 0600)
+and are removed at the end.
+
+What the collection may delete is bounded by the provider, not by the interval:
+see the rules in "Orphan volume garbage collection" below.
+
 Every value is shell-quoted for the local shell, and quoted again when it is
 sent over ssh, where the remote login shell parses it a second time. ssh trusts
 only the host key in `GARM_KNOWN_HOSTS`, never the system-wide known_hosts.
@@ -429,6 +455,8 @@ A volume is reaped only when ALL of these hold:
 7. if it carries a controller stamp (`garm-controller-id`), that stamp equals `GARM_CONTROLLER_ID`; a volume stamped for another controller is left alone and not counted. An unstamped volume follows the rules above.
 
 At most 10 volumes are ATTEMPTED per call (failed deletes count, not only successes); run it again for more. The context is checked before each delete; a delete already in flight may finish. `GARM_PROVIDER_GC_DRY_RUN=1` lists what would be reaped without deleting anything (the `reason` is prefixed with `dry-run:`). The host id comes from `provider_server_id` or the metadata service, as for the boot volume.
+
+Whatever interval is set in garm, these provider-side limits bound each pass: the age floor of rule 5 (so a short interval never reaps a young volume), `snapshot_time`, the state and attachment checks, the host and controller stamps, the lock, the 10-volume cap per call, and `GARM_PROVIDER_GC_DRY_RUN=1` to try a pass without deleting.
 
 Security: anyone in the OpenStack project who can write volume metadata can add or remove a tag, so a tag alone proves nothing. The host stamp, the controller stamp and the volume name are FORGEABLE by any project member. The real defence is the combination of state (available or error), no attachment, age, `snapshot_time` and the lock. Consequence: the credentials GARM uses could delete an old, unattached volume that someone forged the tags of; an untagged volume is never deleted, and a volume stamped for another host or controller is skipped.
 
