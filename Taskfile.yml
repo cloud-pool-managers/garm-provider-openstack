@@ -519,7 +519,17 @@ tasks:
   # The volume tasks need osvm >= v0.244.0 (fleettools: the `osvm volume` verbs).
   # `requires` accepts an empty value, so each variable also gets a precondition
   # (the program true or false, chosen by the template): an empty ID, NAME, ...
-  # is refused before osvm runs.
+  # is refused before osvm runs, and so is a blank one (spaces, tabs).
+  #
+  # Task expands templates inside a value given on the command line
+  # (https://taskfile.dev/reference/templating/): ID='{{.OS_CLOUD_NAME}} --confirm'
+  # reaches the task as the cloud name plus --confirm. That happens BEFORE the
+  # preconditions run, so no precondition can see the `{{` and refuse it; the
+  # result still goes through shellQuote, so it is one shell word and --confirm
+  # stays a separate task. But the word is NOT inert: a template in a value is
+  # expanded by Task and can read Task variables, environment variables and
+  # dotenv variables, whose values then appear in the printed command and in
+  # osvm's arguments. Never paste a name you did not type, and never pass `{{...}}`.
   #
   # Read-only. UNATTACHED=true keeps the orphans (no attachment, available);
   # JSON=true prints one JSON object. Only the literal value `true` switches
@@ -530,8 +540,8 @@ tasks:
       vars: [OS_CLOUD_NAME]
     preconditions:
       - &cloud_set
-        sh: '{{if .OS_CLOUD_NAME}}true{{else}}false{{end}}'
-        msg: "OS_CLOUD_NAME is empty"
+        sh: '{{if trim .OS_CLOUD_NAME}}true{{else}}false{{end}}'
+        msg: "OS_CLOUD_NAME is empty or blank"
     cmds:
       - osvm volume list --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .UNATTACHED) "true"}} --unattached{{end}}{{if eq (default "" .JSON) "true"}} --json{{end}}
 
@@ -542,8 +552,8 @@ tasks:
     preconditions:
       - *cloud_set
       - &id_set
-        sh: '{{if .ID}}true{{else}}false{{end}}'
-        msg: "ID is empty"
+        sh: '{{if trim .ID}}true{{else}}false{{end}}'
+        msg: "ID is empty or blank"
     cmds:
       # The `--` makes ID a positional argument whatever it holds (ID=--json).
       - osvm volume show --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .JSON) "true"}} --json{{end}} -- {{shellQuote .ID}}
@@ -578,8 +588,8 @@ tasks:
       - *cloud_set
       - *id_set
       - &name_set
-        sh: '{{if .NAME}}true{{else}}false{{end}}'
-        msg: "NAME is empty"
+        sh: '{{if trim .NAME}}true{{else}}false{{end}}'
+        msg: "NAME is empty or blank"
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}}
 
@@ -605,10 +615,10 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if .IMAGE}}true{{else}}false{{end}}'
-        msg: "IMAGE is empty"
-      - sh: '{{if .SIZE_GB}}true{{else}}false{{end}}'
-        msg: "SIZE_GB is empty"
+      - sh: '{{if trim .IMAGE}}true{{else}}false{{end}}'
+        msg: "IMAGE is empty or blank"
+      - sh: '{{if trim .SIZE_GB}}true{{else}}false{{end}}'
+        msg: "SIZE_GB is empty or blank"
     cmds:
       - osvm volume create --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
 
@@ -619,7 +629,7 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if .VOLUME}}true{{else}}false{{end}}'
-        msg: "VOLUME is empty"
+      - sh: '{{if trim .VOLUME}}true{{else}}false{{end}}'
+        msg: "VOLUME is empty or blank"
     cmds:
       - osvm volume snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}
