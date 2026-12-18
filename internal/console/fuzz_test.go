@@ -16,6 +16,7 @@ package console
 
 import (
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -96,17 +97,20 @@ func FuzzSanitize(f *testing.F) {
 	})
 }
 
-// FuzzTail asserts what Tail promises on sanitised text: the byte bound, a
-// start on a token boundary that is not an orphaned mark, and every rule of
-// checkOutput. The corpus is committed under testdata/fuzz/FuzzTail.
+// FuzzTail asserts what Tail promises, on Sanitize output (the byte bound, a
+// start on a token boundary that is not an orphaned mark, every rule of
+// checkOutput) and on raw text (the model, and valid UTF-8 in gives valid
+// UTF-8 out). The corpus is committed under testdata/fuzz/FuzzTail.
 func FuzzTail(f *testing.F) {
 	for _, s := range []string{
 		"", "abc", "a\nb\nc\n", "xyz\u0301\u0302abc", "xyz\u0903abc", "xyz\u20ddabc",
 		"ab\n\u0301c", "x\\\u0301yz", "\xff\u0301a", "a\\\u202eb\x01c\U000e0001d\u0301e", "q\\\\\\\\r\u202e\u202eAB", "a\t\u0301b\u0301", "\u0301\u0302\u0303",
 		// not Sanitize output: one-line \n and \r escapes, truncated escapes
 		`ab\ncd\re\x4`, `zz\U0001`, `q\u00`, `x\`, `\n\u0301\r\u0301z`,
+		// a malformed escape before a multi-byte character
+		"\\xa\u00e9bbb", "\\u1\u20acz", "\\U\U0001f600ab",
 	} {
-		for _, b := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 100} {
+		for _, b := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 100, math.MaxInt, math.MinInt} {
 			f.Add(s, 2, b)
 		}
 	}
@@ -125,14 +129,19 @@ func FuzzTail(f *testing.F) {
 		checkTailModel(t, san, lines, maxBytes, got)
 		// Tail is also exported for text that did not come from Sanitize:
 		// the model, with its \n and \r escapes and the truncated-escape
-		// clamp, holds for any input.
-		checkTailModel(t, in, lines, maxBytes, Tail(in, lines, maxBytes))
+		// clamp and the rune-boundary rule, holds for any input.
+		raw := Tail(in, lines, maxBytes)
+		checkTailModel(t, in, lines, maxBytes, raw)
+		// Independent of the model's tokeniser: valid UTF-8 in, valid UTF-8 out.
+		if utf8.ValidString(in) && !utf8.ValidString(raw) {
+			t.Fatalf("valid UTF-8 %q, maxBytes %d, became invalid %q", in, maxBytes, raw)
+		}
 	})
 }
 
 func isMark(r rune) bool { return unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) }
 
-// checkTailModel states Tail's contract on sanitised text without reusing its
+// checkTailModel states Tail's contract on a text (Sanitize output or not) without reusing its
 // code. Let L be the last lines lines, and from = len(L) - maxBytes the raw cut
 // (when L is longer than maxBytes). The kept text starts at at, and:
 //   - at is a token boundary of the cut line (tokens: our escapes \\ \xNN
@@ -187,8 +196,12 @@ func checkTailModel(t *testing.T, san string, lines, maxBytes int, got string) {
 			case 'U':
 				n = 10
 			}
-			// a truncated escape runs to the end of the text, as in Tail
-			n = min(n, len(text)-i)
+			// a malformed escape never ends inside a rune: it runs on to the
+			// next rune boundary (a token past the end of the text just ends
+			// the loop)
+			for i+n < len(text) && !utf8.RuneStart(text[i+n]) {
+				n++
+			}
 		} else {
 			_, n = utf8.DecodeRuneInString(text[i:])
 		}
