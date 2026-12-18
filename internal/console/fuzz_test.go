@@ -102,9 +102,9 @@ func FuzzSanitize(f *testing.F) {
 func FuzzTail(f *testing.F) {
 	for _, s := range []string{
 		"", "abc", "a\nb\nc\n", "xyz\u0301\u0302abc", "xyz\u0903abc", "xyz\u20ddabc",
-		"ab\n\u0301c", "x\\\u0301yz", "\xff\u0301a", "a\t\u0301b\u0301", "\u0301\u0302\u0303",
+		"ab\n\u0301c", "x\\\u0301yz", "\xff\u0301a", "a\\\u202eb\x01c\U000e0001d\u0301e", "q\\\\\\\\r\u202e\u202eAB", "a\t\u0301b\u0301", "\u0301\u0302\u0303",
 	} {
-		for _, b := range []int{0, 1, 3, 6, 7, 100} {
+		for _, b := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 100} {
 			f.Add(s, 2, b)
 		}
 	}
@@ -118,17 +118,96 @@ func FuzzTail(f *testing.F) {
 			t.Fatalf("%d bytes exceed the bound %d for %q: %q", len(got), maxBytes, san, got)
 		}
 		checkOutput(t, got, got, false)
-		body := strings.TrimSuffix(got, "\n")
-		full := strings.TrimRight(san, "\n")
-		if !strings.HasSuffix(full, body) {
-			t.Fatalf("not a suffix of the text for %q: %q", san, got)
-		}
-		if at := len(full) - len(body); at > 0 && full[at-1] != '\n' && body != "" {
-			if r, _ := utf8.DecodeRuneInString(body); unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
-				t.Fatalf("orphaned mark %U starts the cut for %q: %q", r, san, got)
-			}
-		}
+		checkTailModel(t, san, lines, maxBytes, got)
 	})
+}
+
+func isMark(r rune) bool { return unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) }
+
+// checkTailModel states Tail's contract on sanitised text without reusing its
+// code. Let L be the last lines lines, and from = len(L) - maxBytes the raw cut
+// (when L is longer than maxBytes). The kept text starts at at, and:
+//   - at is a token boundary of the cut line (tokens: our escapes \\ \xNN
+//     \uNNNN \UNNNNNNNN, or one rune), never inside an escape;
+//   - at >= from (the bound), and the first token boundary b >= from is
+//     where it starts, except that raw marks from b on are dropped, nothing
+//     else (this also makes the tail maximal: no byte that fits is lost);
+//   - marks are dropped only when the cut removed something of the line (b is
+//     after the line start), and the text then does not start on a mark.
+func checkTailModel(t *testing.T, san string, lines, maxBytes int, got string) {
+	t.Helper()
+	full := strings.TrimRight(san, "\n")
+	if full == "" {
+		if got != "" {
+			t.Fatalf("empty text gave %q", got)
+		}
+		return
+	}
+	parts := strings.Split(full, "\n")
+	if n := max(lines, 0); len(parts) > n {
+		parts = parts[len(parts)-n:]
+	}
+	text := strings.Join(parts, "\n")
+	mb := max(maxBytes, 0)
+	body := strings.TrimSuffix(got, "\n")
+	if !strings.HasSuffix(text, body) || got == body {
+		t.Fatalf("not a suffix of the kept lines for %q: %q", san, got)
+	}
+	if len(text) <= mb {
+		if body != text {
+			t.Fatalf("nothing to cut, but %q became %q", text, got)
+		}
+		return
+	}
+	from := len(text) - mb
+	ls := strings.LastIndexByte(text[:from], '\n') + 1
+	// token boundaries of the line holding the cut, as offsets of text
+	starts := map[int]bool{len(text): true}
+	for i := ls; i < len(text); {
+		starts[i] = true
+		n := 1
+		if text[i] == '\\' && i+1 < len(text) {
+			switch text[i+1] {
+			case '\\':
+				n = 2
+			case 'x':
+				n = 4
+			case 'u':
+				n = 6
+			case 'U':
+				n = 10
+			}
+		} else {
+			_, n = utf8.DecodeRuneInString(text[i:])
+		}
+		i += n
+	}
+	at := len(text) - len(body)
+	if !starts[at] {
+		t.Fatalf("starts inside a token (offset %d) for %q, maxBytes %d: %q", at, text, mb, got)
+	}
+	if at < from {
+		t.Fatalf("keeps %d bytes, more than %d, for %q: %q", len(body), mb, text, got)
+	}
+	b := from
+	for !starts[b] {
+		b++
+	}
+	for i := b; i < at; {
+		r, n := utf8.DecodeRuneInString(text[i:])
+		if !isMark(r) {
+			t.Fatalf("dropped %U that is not a mark, or kept too little, for %q, maxBytes %d: %q", r, text, mb, got)
+		}
+		i += n
+	}
+	if at > b && b == ls {
+		t.Fatalf("dropped marks at a line start for %q: %q", text, got)
+	}
+	if at > ls && body != "" {
+		if r, _ := utf8.DecodeRuneInString(body); isMark(r) {
+			t.Fatalf("orphaned mark %U starts the cut for %q: %q", r, text, got)
+		}
+	}
 }
 
 // checkOutput is the oracle for one output of sanitize; oneLine is the
