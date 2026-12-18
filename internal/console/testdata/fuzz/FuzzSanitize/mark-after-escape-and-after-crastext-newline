@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\\\u0903\nx\n\u0301\r\u0300")

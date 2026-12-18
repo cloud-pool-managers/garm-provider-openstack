@@ -18,6 +18,14 @@
 // (https://docs.openstack.org/api-ref/compute/#show-console-output-os-getconsoleoutput-action),
 // nothing else. The console log is written by the guest, so it is untrusted
 // text: Sanitize removes every terminal escape before it is printed.
+//
+// A combining mark (categories Mn, Mc, Me) is escaped when it directly follows
+// one of our escapes, since it would be drawn over the escape's last character.
+// By design it stays raw after a raw character: after a letter it is ordinary
+// text, and after a raw tab or the U+FFFD that replaces invalid UTF-8 it is
+// drawn over a blank or over the replacement sign, which cannot imitate an
+// escape (neither contains a backslash). Tail drops the marks it would leave
+// at the start of a cut line.
 package console
 
 import (
@@ -307,9 +315,23 @@ func Tail(s string, lines, maxBytes int) string {
 		// Cut on a token boundary, never inside one of our escapes: tokenise
 		// the last line from its start (the lines before it are not read).
 		from := len(s) - maxBytes
-		i := strings.LastIndexByte(s[:from], '\n') + 1
+		lineStart := strings.LastIndexByte(s[:from], '\n') + 1
+		i := lineStart
 		for i < from {
 			i += tokenLen(s, i)
+		}
+		if i > lineStart {
+			// The cut removed the base character of the marks now at the start:
+			// they would be drawn over whatever precedes the output, so skip
+			// them (they are only decoration of a character that is gone, and
+			// escaping them would need up to 10 bytes each, beyond maxBytes).
+			for i < len(s) {
+				r, n := utf8.DecodeRuneInString(s[i:])
+				if s[i] == '\\' || !unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
+					break
+				}
+				i += n
+			}
 		}
 		s = s[i:]
 	}

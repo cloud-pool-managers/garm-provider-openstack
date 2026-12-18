@@ -84,13 +84,27 @@ func FuzzSanitize(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, in string) {
-		out := Sanitize(in)
+		checkOutput(t, in, Sanitize(in), false)
+		// ErrorText's mode (crAsText): LF and CR are shown as the text \n, \r.
+		checkOutput(t, in, sanitize(in, true), true)
+		et := ErrorText(errors.New(in))
+		if !utf8.ValidString(et) || strings.ContainsAny(et, "\n\r") || len(et) > MaxErrorBytes+len("...[truncated]") {
+			t.Fatalf("ErrorText is not one short valid line for %q: %q", in, et)
+		}
+	})
+}
+
+// checkOutput is the oracle for one output of sanitize; oneLine is the
+// crAsText mode.
+func checkOutput(t *testing.T, in, out string, oneLine bool) {
+	t.Helper()
+	{
 		if !utf8.ValidString(out) {
 			t.Fatalf("invalid UTF-8 for %q: %q", in, out)
 		}
 		for _, r := range out {
 			switch {
-			case r == '\n' || r == '\t':
+			case r == '\n' && !oneLine, r == '\t':
 			case r == utf8.RuneError:
 			case !unicode.IsPrint(r):
 				t.Fatalf("non-printable character %U for %q: %q", r, in, out)
@@ -104,6 +118,17 @@ func FuzzSanitize(f *testing.F) {
 		}
 		// Every backslash starts a well-formed escape: \\, \xNN, \uNNNN or
 		// \UNNNNNNNN, so guest text cannot imitate one.
+		// Rule (b): no mark follows an escape we emitted, a mark would be drawn
+		// over its last character. Every escape starts with a backslash.
+		lineFeeds := strings.Count(out, "\n")
+		markAfter := func(end int) {
+			if end >= len(out) {
+				return
+			}
+			if r, _ := utf8.DecodeRuneInString(out[end:]); unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
+				t.Fatalf("mark %U left raw after an escape for %q: %q", r, in, out)
+			}
+		}
 		for i := 0; i < len(out); i++ {
 			if out[i] != '\\' {
 				continue
@@ -112,6 +137,14 @@ func FuzzSanitize(f *testing.F) {
 			switch {
 			case i+1 < len(out) && out[i+1] == '\\':
 				i++
+				markAfter(i + 1)
+				continue
+			case oneLine && i+1 < len(out) && (out[i+1] == 'n' || out[i+1] == 'r'):
+				if out[i+1] == 'n' {
+					lineFeeds++
+				}
+				i++
+				markAfter(i + 1)
 				continue
 			case i+1 < len(out) && out[i+1] == 'x':
 				n = 2
@@ -126,11 +159,12 @@ func FuzzSanitize(f *testing.F) {
 				t.Fatalf("malformed escape at %d for %q: %q", i, in, out)
 			}
 			i += 1 + n
+			markAfter(i + 1)
 		}
-		if strings.Count(out, "\n") < strings.Count(in, "\n") {
+		if lineFeeds < strings.Count(in, "\n") {
 			t.Fatalf("a line feed was lost: %q -> %q", in, out)
 		}
-	})
+	}
 }
 
 func TestErrorTextSanitisesAndCaps(t *testing.T) {
