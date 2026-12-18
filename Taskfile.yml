@@ -25,7 +25,8 @@
 # "(current)" on the host; when set, it wins. Either way it must be https://HOST[:PORT].
 #
 # Requires: https://taskfile.dev (v3), go, ssh/scp, and for the cloud tasks
-# osvm (github.com/go-fleettools/fleettools/cmd/osvm).
+# osvm (github.com/go-fleettools/fleettools/cmd/osvm), v0.244.0 or later: the
+# cloud:volume:* tasks call `osvm volume <verb>`, which older releases lack.
 version: "3"
 
 dotenv:
@@ -515,12 +516,22 @@ tasks:
     cmds:
       - go run -mod=vendor ./internal/console/cmd --cloud {{shellQuote .OS_CLOUD_NAME}} --name {{shellQuote .NAME}} --lines {{shellQuote (default "200" .LINES)}}
 
+  # The volume tasks need osvm >= v0.244.0 (fleettools: the `osvm volume` verbs).
+  # `requires` accepts an empty value, so each variable also gets a precondition
+  # (the program true or false, chosen by the template): an empty ID, NAME, ...
+  # is refused before osvm runs.
+  #
   # Read-only. UNATTACHED=true keeps the orphans (no attachment, available);
-  # JSON=true prints one JSON object.
+  # JSON=true prints one JSON object. Only the literal value `true` switches
+  # them on; anything else (false, 1, yes, empty) leaves them off.
   cloud:volume:list:
-    desc: "List the Cinder volumes of the project ([UNATTACHED=true] [JSON=true])"
+    desc: "List the Cinder volumes of the project ([UNATTACHED=true] [JSON=true]; only the literal true counts)"
     requires:
       vars: [OS_CLOUD_NAME]
+    preconditions:
+      - &cloud_set
+        sh: '{{if .OS_CLOUD_NAME}}true{{else}}false{{end}}'
+        msg: "OS_CLOUD_NAME is empty"
     cmds:
       - osvm volume list --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .UNATTACHED) "true"}} --unattached{{end}}{{if eq (default "" .JSON) "true"}} --json{{end}}
 
@@ -528,13 +539,22 @@ tasks:
     desc: "Show one Cinder volume (ID=<volume id> [JSON=true]); exit 3 if absent"
     requires:
       vars: [ID, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - &id_set
+        sh: '{{if .ID}}true{{else}}false{{end}}'
+        msg: "ID is empty"
     cmds:
-      - osvm volume show {{shellQuote .ID}} --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .JSON) "true"}} --json{{end}}
+      # The `--` makes ID a positional argument whatever it holds (ID=--json).
+      - osvm volume show --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .JSON) "true"}} --json{{end}} -- {{shellQuote .ID}}
 
   cloud:volume:delete:
     desc: "Dry run: show what deleting one unattached unnamed volume would do (ID=<volume id>)"
     requires:
       vars: [ID, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - *id_set
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}}
 
@@ -544,6 +564,9 @@ tasks:
     desc: "Delete one unattached unnamed volume, e.g. left by a failed boot (ID=<volume id>); run cloud:volume:delete first"
     requires:
       vars: [ID, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - *id_set
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}} --confirm
 
@@ -551,6 +574,12 @@ tasks:
     desc: "Dry run: show what deleting one unattached named volume would do (ID=<volume id> NAME=<volume name>)"
     requires:
       vars: [ID, NAME, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - *id_set
+      - &name_set
+        sh: '{{if .NAME}}true{{else}}false{{end}}'
+        msg: "NAME is empty"
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}}
 
@@ -558,6 +587,10 @@ tasks:
     desc: "Delete one unattached named volume (ID=<volume id> NAME=<volume name>); run cloud:volume:delete:named first"
     requires:
       vars: [ID, NAME, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - *id_set
+      - *name_set
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}} --confirm
 
@@ -569,6 +602,13 @@ tasks:
     desc: "Convert an image to a named volume once (IMAGE=<image id> NAME=<volume name> SIZE_GB=<GiB>)"
     requires:
       vars: [IMAGE, NAME, SIZE_GB, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - *name_set
+      - sh: '{{if .IMAGE}}true{{else}}false{{end}}'
+        msg: "IMAGE is empty"
+      - sh: '{{if .SIZE_GB}}true{{else}}false{{end}}'
+        msg: "SIZE_GB is empty"
     cmds:
       - osvm volume create --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
 
@@ -576,5 +616,10 @@ tasks:
     desc: "Snapshot a volume under a name (VOLUME=<volume id> NAME=<snapshot name>); its id goes in boot_source_snapshot_id"
     requires:
       vars: [VOLUME, NAME, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - *name_set
+      - sh: '{{if .VOLUME}}true{{else}}false{{end}}'
+        msg: "VOLUME is empty"
     cmds:
       - osvm volume snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}
