@@ -203,11 +203,11 @@ made only of whitespace, Unicode separators `\p{Z}`, format characters `\p{Cf}`,
 controls `\p{Cc}`, combining marks `\p{M}`, the other Unicode
 `Default_Ignorable_Code_Point` characters (U+115F, U+1160, U+2065, U+3164,
 U+FFA0, U+FFF0-FFF8, U+E0000-E0FFF) or U+2800 (Braille blank) is refused like an
-empty one. A value that is not well-formed UTF-8 (a lone or truncated byte,
-an overlong form, an encoded surrogate; Unicode D92, RFC 3629 section 4) is
-refused too, without being echoed. This is not every value that renders blank:
-the set is open and depends on the font (U+1D159 and U+FFFC still pass). The value itself
-is never modified. Task also expands templates in a
+empty one. This is not every value that renders blank: the set is open and
+depends on the font (U+1D159 and U+FFFC still pass). Separately, a value that is
+not well-formed UTF-8 (a lone or truncated byte, an overlong form, an encoded
+surrogate; Unicode D92, RFC 3629 section 4) is refused, without being echoed,
+whatever else it holds. The value itself is never modified. Task also expands templates in a
 value given on the command line (`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the
 cloud name followed by `--confirm`), before any precondition runs, so a `{{`
 cannot be refused in the Taskfile. The result is one quoted shell word, so it

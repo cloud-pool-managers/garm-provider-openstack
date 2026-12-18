@@ -80,15 +80,21 @@ func run(t *testing.T, tg target, name, value string) (int, string) {
 
 func TestInvalidUTF8IsRefused(t *testing.T) {
 	bad := map[string]string{
-		"lone byte":                   "\xff",
-		"lone continuation byte":      "\x80",
-		"truncated multibyte":         "ab\xe2\x82",
-		"overlong encoding":           "\xc0\x80",
-		"overlong slash":              "a\xc0\xafb",
-		"surrogate encoded in UTF-8":  "\xed\xa0\x80",
-		"beyond U+10FFFF":             "\xf4\x90\x80\x80",
-		"blank plus one invalid byte": "\u2800 \t\xff",
-		"zero-width plus a bad byte":  "\u200b\xe2\x82",
+		"lone byte":                  "\xff",
+		"lone continuation byte":     "\x80",
+		"truncated multibyte":        "ab\xe2\x82",
+		"overlong encoding":          "\xc0\x80",
+		"overlong slash":             "a\xc0\xafb",
+		"surrogate encoded in UTF-8": "\xed\xa0\x80",
+		"beyond U+10FFFF":            "\xf4\x90\x80\x80",
+		// Backslashes before a bad byte: %q doubles each one, so the regex
+		// must skip pairs of backslashes to reach the \xNN escape.
+		"backslash then bad byte":       "\\\xff",
+		"two backslashes then bad byte": "\\\\\xff",
+		"three backslashes, bad byte":   "\\\\\\\xff",
+		"letter, backslash, bad byte":   "a\\\xff",
+		"blank plus one invalid byte":   "\u2800 \t\xff",
+		"zero-width plus a bad byte":    "\u200b\xe2\x82",
 	}
 	for _, v := range variables {
 		for label, value := range bad {
@@ -110,18 +116,21 @@ func TestInvalidUTF8IsRefused(t *testing.T) {
 
 func TestValidValuesPass(t *testing.T) {
 	good := map[string]string{
-		"plain":                    "abc",
-		"uuid":                     "11111111-2222-3333-4444-555555555555",
-		"number":                   "50",
-		"accented hyphenated":      "caf\u00e9-vol.1_x",
-		"image name":               "ubuntu-24.04 LTS",
-		"U+1D159":                  "\U0001D159",
-		"U+FFFC":                   "\uFFFC",
-		"literal U+FFFD":           "\uFFFD",
-		"literal backslash-x":      `a\xffb`,
-		"decomposed accent":        "e\u0301",
-		"padded value":             "  abc  ",
-		"four-byte valid sequence": "\U0001F600",
+		"plain":                       "abc",
+		"uuid":                        "11111111-2222-3333-4444-555555555555",
+		"number":                      "50",
+		"accented hyphenated":         "caf\u00e9-vol.1_x",
+		"image name":                  "ubuntu-24.04 LTS",
+		"U+1D159":                     "\U0001D159",
+		"U+FFFC":                      "\uFFFC",
+		"literal U+FFFD":              "\uFFFD",
+		"literal backslash-x":         `a\xffb`,
+		"two backslashes, text xff":   `\\xff`,
+		"three backslashes, text xff": `\\\xff`,
+		"four backslashes, text xff":  `\\\\xff`,
+		"decomposed accent":           "e\u0301",
+		"padded value":                "  abc  ",
+		"four-byte valid sequence":    "\U0001F600",
 	}
 	for _, v := range variables {
 		for label, value := range good {
@@ -148,8 +157,8 @@ func TestBlankIsRefused(t *testing.T) {
 	for _, v := range variables {
 		for label, value := range blank {
 			t.Run(v.name+"/"+label, func(t *testing.T) {
-				if code, _ := run(t, v.on, v.name, value); code != preconditionExit && code != 206 {
-					t.Fatalf("exit %d, want a refusal (%d or 206)", code, preconditionExit)
+				if code, _ := run(t, v.on, v.name, value); code != preconditionExit {
+					t.Fatalf("exit %d, want %d (precondition refusal)", code, preconditionExit)
 				}
 			})
 		}
