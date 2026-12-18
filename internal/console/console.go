@@ -22,10 +22,15 @@ package console
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"unicode"
 	"unicode/utf8"
 
@@ -42,7 +47,98 @@ const (
 	MaxBytes = 256 * 1024
 	// MaxNameLen is the longest accepted server name.
 	MaxNameLen = 128
+	// MaxResponseBytes caps every HTTP response body read from Nova. A
+	// longer body is an error, never a silent partial read.
+	MaxResponseBytes = 4 * 1024 * 1024
 )
+
+// ErrResponseTooLarge is returned (wrapped) when a response body is longer
+// than the cap given to LimitResponses.
+var ErrResponseTooLarge = errors.New("response body exceeds the size limit")
+
+// Limit is the budget of response bytes of one run, shared by every response
+// (every page of a listing counts). It is installed by LimitResponses.
+type Limit struct {
+	max        int64
+	used       atomic.Int64
+	overflowed atomic.Bool
+}
+
+// Err is ErrResponseTooLarge once any response went over the budget, even when
+// the HTTP client swallowed the read error (gophercloud ignores it on a non-2xx
+// status), and nil otherwise. Check it after every call.
+func (l *Limit) Err() error {
+	if l.overflowed.Load() {
+		return fmt.Errorf("%w (limit %d bytes for the whole run)", ErrResponseTooLarge, l.max)
+	}
+	return nil
+}
+
+// LimitResponses installs, on c itself and in place, a transport that refuses
+// responses once their bodies together exceed max bytes: reading past the cap
+// fails with ErrResponseTooLarge, and a Content-Length above what is left
+// fails before any read. c is not copied, so re-authentication (which updates
+// the original ProviderClient) keeps working. Calling it again on the same
+// client replaces the budget instead of stacking another transport.
+func LimitResponses(c *gophercloud.ServiceClient, max int64) *Limit {
+	hc := &c.ProviderClient.HTTPClient
+	base := hc.Transport
+	if lt, ok := base.(*limitTransport); ok {
+		base = lt.base
+	}
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	l := &Limit{max: max}
+	hc.Transport = &limitTransport{base: base, lim: l}
+	return l
+}
+
+type limitTransport struct {
+	base http.RoundTripper
+	lim  *Limit
+}
+
+func (t *limitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	if left := t.lim.max - t.lim.used.Load(); resp.ContentLength > left {
+		_ = resp.Body.Close()
+		t.lim.overflowed.Store(true)
+		return nil, fmt.Errorf("%w (%d bytes announced, %d left of %d)", ErrResponseTooLarge, resp.ContentLength, left, t.lim.max)
+	}
+	resp.Body = &limitBody{rc: resp.Body, lim: t.lim}
+	return resp, nil
+}
+
+type limitBody struct {
+	rc  io.ReadCloser
+	lim *Limit
+}
+
+func (b *limitBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	left := b.lim.max - b.lim.used.Load()
+	// Ask for one byte more than is left: getting it proves the overflow.
+	// left < len(p) <= MaxInt64, so left+1 cannot wrap.
+	if left < int64(len(p)) {
+		p = p[:left+1]
+	}
+	n, err := b.rc.Read(p)
+	if int64(n) > left {
+		b.lim.overflowed.Store(true)
+		b.lim.used.Store(b.lim.max)
+		return 0, fmt.Errorf("%w (limit %d bytes for the whole run)", ErrResponseTooLarge, b.lim.max)
+	}
+	b.lim.used.Add(int64(n))
+	return n, err
+}
+
+func (b *limitBody) Close() error { return b.rc.Close() }
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -118,11 +214,18 @@ func Run(ctx context.Context, c *gophercloud.ServiceClient, name string, lines i
 	if err := ValidateLines(lines); err != nil {
 		return err
 	}
+	lim := LimitResponses(c, MaxResponseBytes)
 	id, err := Resolve(ctx, c, name)
+	if e := lim.Err(); e != nil {
+		return e
+	}
 	if err != nil {
 		return err
 	}
 	raw, err := servers.ShowConsoleOutput(ctx, c, id, servers.ShowConsoleOutputOpts{Length: lines}).Extract()
+	if e := lim.Err(); e != nil {
+		return e
+	}
 	if err != nil {
 		return fmt.Errorf("console output of %s: %w", id, err)
 	}
@@ -139,9 +242,10 @@ func Run(ctx context.Context, c *gophercloud.ServiceClient, name string, lines i
 const MaxErrorBytes = 2048
 
 // ErrorText returns err as text safe to print: API error bodies carry
-// server-controlled text, so it is sanitised and cut to MaxErrorBytes.
+// server-controlled text, so it is sanitised and cut to MaxErrorBytes. The
+// result is one line: LF and CR are shown as the two characters \n and \r.
 func ErrorText(err error) string {
-	s := Sanitize(err.Error())
+	s := strings.ReplaceAll(sanitize(err.Error(), true), "\n", `\n`)
 	if len(s) > MaxErrorBytes {
 		s = s[:MaxErrorBytes]
 		for len(s) > 0 && !utf8.ValidString(s) {
@@ -176,9 +280,28 @@ func Tail(s string, lines, maxBytes int) string {
 // Sanitize makes guest text safe to print on a terminal. ANSI escape
 // sequences (CSI, OSC, DCS/SOS/PM/APC strings, two-byte escapes) are removed
 // whole; CRLF becomes LF and a lone CR is dropped; every other control
-// character, the C1 range, bidirectional overrides and invalid UTF-8 are
-// shown as \xNN, \uNNNN or U+FFFD. Newline and tab are kept.
-func Sanitize(s string) string {
+// character is shown as \xNN, and every code point that is not printable
+// (unicode.IsPrint: C1, Cf such as bidirectional overrides and zero-width
+// characters, Co, Cs, unassigned code points, noncharacters, U+2028 / U+2029
+// and every space but U+0020, plus the Hangul fillers) as \uNNNN (up to
+// U+FFFF) or \UNNNNNNNN (8 digits, above U+FFFF); invalid UTF-8 becomes
+// U+FFFD. They are escaped, not removed. A backslash is doubled (\\), so a
+// guest cannot write text that looks like one of these escapes. Newline and
+// tab are kept.
+func Sanitize(s string) string { return sanitize(s, false) }
+
+// escapeRune renders r as an unambiguous escape: 4 hex digits after \u, or 8
+// after \U (Go's rune literal forms, https://go.dev/ref/spec#Rune_literals).
+func escapeRune(b *strings.Builder, r rune) {
+	if r > 0xFFFF {
+		fmt.Fprintf(b, "\\U%08x", r)
+		return
+	}
+	fmt.Fprintf(b, "\\u%04x", r)
+}
+
+// sanitize is Sanitize; with crAsText a CR is shown as \r instead of dropped.
+func sanitize(s string, crAsText bool) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
@@ -192,6 +315,9 @@ func Sanitize(s string) string {
 			}
 			continue
 		case c == '\r':
+			if crAsText {
+				b.WriteString(`\r`)
+			}
 			i++
 			continue
 		case c == '\n' || c == '\t':
@@ -200,6 +326,12 @@ func Sanitize(s string) string {
 			continue
 		case c < 0x20 || c == 0x7f:
 			fmt.Fprintf(&b, "\\x%02x", c)
+			i++
+			continue
+		case c == '\\':
+			// Escaped itself, so a guest cannot write text that looks like
+			// one of our escapes: every backslash in the output starts one.
+			b.WriteString(`\\`)
 			i++
 			continue
 		case c < utf8.RuneSelf:
@@ -212,10 +344,12 @@ func Sanitize(s string) string {
 		switch {
 		case r == utf8.RuneError && n == 1:
 			b.WriteRune(utf8.RuneError)
-		case r >= 0x80 && r <= 0x9f:
-			fmt.Fprintf(&b, "\\u%04x", r)
-		case unicode.Is(unicode.Cf, r): // bidi controls, zero-width, tags...
-			fmt.Fprintf(&b, "\\u%04x", r)
+		case !unicode.IsPrint(r) || isFiller(r):
+			// Not printable: C1 and other Cc, Cf (bidi controls, zero-width,
+			// tags), Co, Cs, unassigned and noncharacters, Zl/Zp (U+2028/2029),
+			// and every space but U+0020 (U+00A0, U+3000...). Fillers print as
+			// blanks although they are letters.
+			escapeRune(&b, r)
 		default:
 			b.WriteRune(r)
 		}
@@ -223,9 +357,29 @@ func Sanitize(s string) string {
 	return b.String()
 }
 
+// isFiller reports the Hangul and halfwidth Hangul fillers: letters (so
+// printable) that render as blanks.
+func isFiller(r rune) bool {
+	return r == 0x115F || r == 0x1160 || r == 0x3164 || r == 0xFFA0
+}
+
+// Nonce is a random per-process value. The command prints it once on stderr,
+// out of band, so a reader can tell the genuine marker from guest text.
+var Nonce = newNonce()
+
 // UnterminatedMarker replaces a string escape (OSC, DCS, SOS, PM, APC) that
-// ends at a line feed or at the end of the text instead of BEL or ST.
-const UnterminatedMarker = "[unterminated escape]"
+// ends at a line feed or at the end of the text instead of BEL or ST. It
+// carries Nonce, so guest text, written before the process started, cannot
+// imitate it.
+var UnterminatedMarker = "[unterminated escape " + Nonce + "]"
+
+func newNonce() string {
+	var n [8]byte
+	if _, err := rand.Read(n[:]); err != nil {
+		panic("console: no random source: " + err.Error())
+	}
+	return hex.EncodeToString(n[:])
+}
 
 // skipEscape returns the index after the escape sequence starting at s[i], and
 // whether it was a string escape that had no BEL or ST terminator. A string

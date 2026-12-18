@@ -31,6 +31,7 @@ func FuzzSanitize(f *testing.F) {
 		"a\x1b\nb", "a\x1b", "\x1b[", "\x1b]", "\r\n\r", "\x00\x07\x08\x7f", "a\u009bb",
 		"a" + string(rune(0x202e)) + "b" + string(rune(0x2066)) + "c" + string(rune(0x200b)) + "d",
 		"\xff\xfe", "\x1b(\n\x1b\x01\x1b\x7f",
+		"a\u2028b\u2029c", `a\u202eb`, `\`, "\u00a0\u3164\uffa0\ue000\U0010ffff", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
 	} {
 		f.Add(s)
 	}
@@ -42,11 +43,35 @@ func FuzzSanitize(f *testing.F) {
 		for _, r := range out {
 			switch {
 			case r == '\n' || r == '\t':
-			case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
-				t.Fatalf("control %U for %q: %q", r, in, out)
-			case unicode.Is(unicode.Cf, r):
-				t.Fatalf("format character %U for %q: %q", r, in, out)
+			case r == utf8.RuneError:
+			case !unicode.IsPrint(r), isFiller(r):
+				t.Fatalf("non-printable character %U for %q: %q", r, in, out)
 			}
+		}
+		// Every backslash starts a well-formed escape: \\, \xNN, \uNNNN or
+		// \UNNNNNNNN, so guest text cannot imitate one.
+		for i := 0; i < len(out); i++ {
+			if out[i] != '\\' {
+				continue
+			}
+			n := 0
+			switch {
+			case i+1 < len(out) && out[i+1] == '\\':
+				i++
+				continue
+			case i+1 < len(out) && out[i+1] == 'x':
+				n = 2
+			case i+1 < len(out) && out[i+1] == 'u':
+				n = 4
+			case i+1 < len(out) && out[i+1] == 'U':
+				n = 8
+			default:
+				t.Fatalf("stray backslash at %d for %q: %q", i, in, out)
+			}
+			if i+2+n > len(out) || strings.Trim(out[i+2:i+2+n], "0123456789abcdef") != "" {
+				t.Fatalf("malformed escape at %d for %q: %q", i, in, out)
+			}
+			i += 1 + n
 		}
 		if strings.Count(out, "\n") < strings.Count(in, "\n") {
 			t.Fatalf("a line feed was lost: %q -> %q", in, out)

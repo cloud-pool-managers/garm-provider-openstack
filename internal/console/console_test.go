@@ -18,15 +18,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/gophercloud/gophercloud/v2"
+	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 )
 
 type fakeNova struct {
@@ -217,7 +220,11 @@ func TestSanitize(t *testing.T) {
 		{"two byte escape keeps UTF-8", "a\x1béb", "aéb"},
 		{"zero width space", "a" + string(rune(0x200b)) + "b", `a\` + "u200bb"},
 		{"isolate", "a" + string(rune(0x2066)) + "b", `a\` + "u2066b"},
-		{"tag character", "a" + string(rune(0xe0041)) + "b", `a\` + "ue0041b"},
+		{"tag character", "a" + string(rune(0xe0041)) + "b", `a\` + "U000e0041b"},
+		{"non-BMP format char is 8 digits", "a" + string(rune(0x1d173)) + "b", `a\` + "U0001d173b"},
+		{"line separator", "a" + string(rune(0x2028)) + "b", `a\` + "u2028b"},
+		{"paragraph separator", "a" + string(rune(0x2029)) + "b", `a\` + "u2029b"},
+		{"non-BMP letter kept", "a😀b", "a😀b"},
 		{"two byte", "a\x1bcb\x1b(Bc", "abc"},
 		{"lone esc at end", "a\x1b", "a"},
 		{"unterminated csi", "a\x1b[31", "a"},
@@ -355,5 +362,249 @@ func TestRunServerErrorIsReported(t *testing.T) {
 	c.Endpoint += "nope/" // the fake answers 418 there
 	if err := Run(context.Background(), c, "s", 5, io.Discard); err == nil {
 		t.Fatal("error expected")
+	}
+}
+
+func TestMarkerCannotBeForgedByGuest(t *testing.T) {
+	// The guest wrote the marker text it saw in an earlier run (no nonce
+	// match possible): it must not equal what this process prints.
+	forged := "[unterminated escape 0000000000000000]"
+	if UnterminatedMarker == forged || !strings.HasPrefix(UnterminatedMarker, "[unterminated escape ") {
+		t.Fatalf("marker %q is guessable", UnterminatedMarker)
+	}
+	if got := Sanitize(forged + "\n\x1bPx\n"); !strings.HasPrefix(got, forged+"\n"+UnterminatedMarker) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestErrorTextIsOneLine(t *testing.T) {
+	got := ErrorText(errors.New("a\nb\r\nc\x1b]0;t\nd"))
+	if strings.ContainsAny(got, "\n\r") || !strings.HasPrefix(got, `a\nb\r\nc`) {
+		t.Fatalf("not one line: %q", got)
+	}
+	if got := ErrorText(errors.New("x\u2028y\U0001d173")); got != `x\u2028y\U0001d173` {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A response above the cap is a refusal, never a partial read: both when the
+// length is announced and when it is streamed (chunked) without one.
+func TestResponseOverCapIsRefused(t *testing.T) {
+	big := strings.Repeat("x", 4096)
+	for _, chunked := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if chunked {
+				w.(http.Flusher).Flush()
+			}
+			_, _ = io.WriteString(w, `{"output":"`+big+`"}`)
+		}))
+		c := &gophercloud.ServiceClient{
+			ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+			Endpoint:       srv.URL + "/",
+		}
+		lim := LimitResponses(c, 1024)
+		_, err := servers.ShowConsoleOutput(context.Background(), c, idA, servers.ShowConsoleOutputOpts{Length: 5}).Extract()
+		srv.Close()
+		if err == nil || !errors.Is(err, ErrResponseTooLarge) && !strings.Contains(err.Error(), "size limit") {
+			t.Errorf("chunked=%v: err=%v", chunked, err)
+		}
+		if !errors.Is(lim.Err(), ErrResponseTooLarge) {
+			t.Errorf("chunked=%v: Limit.Err = %v", chunked, lim.Err())
+		}
+	}
+}
+
+// Bomb: a body far above the cap, served as an endless stream, is refused
+// after about the cap, not read whole. Run under GOMEMLIMIT in CI/local.
+func TestResponseBombRefusedUnderMemLimit(t *testing.T) {
+	old := debug.SetMemoryLimit(256 << 20)
+	defer debug.SetMemoryLimit(old)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"output":"`)
+		chunk := []byte(strings.Repeat("a", 1<<20))
+		for i := 0; i < 2048; i++ { // up to 2 GiB
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	c := &gophercloud.ServiceClient{
+		ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+		Endpoint:       srv.URL + "/",
+	}
+	LimitResponses(c, MaxResponseBytes)
+	_, err := servers.ShowConsoleOutput(context.Background(), c, idA, servers.ShowConsoleOutputOpts{Length: 5}).Extract()
+	if err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+// rawNova serves the fixed body for every request, with status.
+func rawNova(t *testing.T, status int, body func(w io.Writer)) *gophercloud.ServiceClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(status)
+		body(w)
+	}))
+	t.Cleanup(srv.Close)
+	return &gophercloud.ServiceClient{
+		ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+		Endpoint:       srv.URL + "/",
+	}
+}
+
+const getBody = `{"server":{"id":"` + idA + `","name":"n"}}`
+
+// novaByMethod answers GET /servers/<id> with a small server and every POST
+// (the console action) with the given body.
+func novaByMethod(t *testing.T, post func(w io.Writer)) *gophercloud.ServiceClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, getBody)
+			return
+		}
+		post(w)
+	}))
+	t.Cleanup(srv.Close)
+	return &gophercloud.ServiceClient{
+		ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+		Endpoint:       srv.URL + "/",
+	}
+}
+
+// A body of exactly MaxResponseBytes is accepted by Run; one byte more is a
+// refusal, with nothing on stdout. Pads inside the JSON string field "output".
+func TestRunCapAtItsCallSite(t *testing.T) {
+	const prefix, suffix = `{"output":"`, `"}`
+	for _, c := range []struct {
+		name string
+		size int
+		ok   bool
+	}{
+		{"exactly the cap", MaxResponseBytes, true},
+		{"one byte over", MaxResponseBytes + 1, false},
+		{"far over", 2 * MaxResponseBytes, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			// The budget is cumulative: the servers.Get reply counts too.
+			pad := strings.Repeat("a", c.size-len(getBody)-len(prefix)-len(suffix))
+			cl := novaByMethod(t, func(w io.Writer) { _, _ = io.WriteString(w, prefix+pad+suffix) })
+			var out bytes.Buffer
+			// A UUID costs one small servers.Get, then the console call.
+			err := Run(context.Background(), cl, idA, 5, &out)
+			if c.ok {
+				if err != nil || out.Len() == 0 {
+					t.Fatalf("err=%v out=%d bytes", err, out.Len())
+				}
+				return
+			}
+			if !errors.Is(err, ErrResponseTooLarge) || out.Len() != 0 {
+				t.Fatalf("err=%v out=%d bytes, want ErrResponseTooLarge and no output", err, out.Len())
+			}
+		})
+	}
+}
+
+// Name resolution is capped at Run's call site too (the listing is the first call).
+func TestRunCapsTheListing(t *testing.T) {
+	cl := rawNova(t, 200, func(w io.Writer) { _, _ = io.WriteString(w, strings.Repeat(" ", 2*MaxResponseBytes)) })
+	var out bytes.Buffer
+	if err := Run(context.Background(), cl, "some-name", 5, &out); !errors.Is(err, ErrResponseTooLarge) || out.Len() != 0 {
+		t.Fatalf("err=%v out=%d", err, out.Len())
+	}
+}
+
+// gophercloud ignores the read error of a non-2xx body (provider_client.go,
+// ReadAll in the error path): the overflow must still be an error.
+func TestOverflowOnAnErrorStatusIsStillAnError(t *testing.T) {
+	cl := rawNova(t, 500, func(w io.Writer) { _, _ = io.WriteString(w, strings.Repeat("e", 2*MaxResponseBytes)) })
+	err := Run(context.Background(), cl, idA, 5, io.Discard)
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("err=%v, want ErrResponseTooLarge", err)
+	}
+}
+
+// The cap is per run, not per response: a listing and a console body that
+// each fit but together do not are refused, with nothing on stdout.
+func TestCapIsCumulativeAcrossResponses(t *testing.T) {
+	half := MaxResponseBytes/2 + 1<<10
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"server":{"id":"`+idA+`","name":"n","x-pad":"`+strings.Repeat("x", half)+`"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"output":"`+strings.Repeat("a", half)+`"}`)
+	}))
+	defer srv.Close()
+	cl := &gophercloud.ServiceClient{
+		ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+		Endpoint:       srv.URL + "/",
+	}
+	var out bytes.Buffer
+	err := Run(context.Background(), cl, idA, 5, &out)
+	if !errors.Is(err, ErrResponseTooLarge) || out.Len() != 0 {
+		t.Fatalf("err=%v out=%d, want ErrResponseTooLarge and no output", err, out.Len())
+	}
+}
+
+// Re-authentication refreshes the ORIGINAL ProviderClient: the limiter must
+// not run on a copy, or the retry carries the stale token.
+func TestReauthenticationKeepsWorkingThroughTheLimiter(t *testing.T) {
+	var tokens []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		tok := r.Header.Get("X-Auth-Token")
+		tokens = append(tokens, tok)
+		if tok == "stale" {
+			http.Error(w, "expired", http.StatusUnauthorized)
+			return
+		}
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"server":{"id":"`+idA+`","name":"n"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, `{"output":"ok\n"}`)
+	}))
+	defer srv.Close()
+	pc := &gophercloud.ProviderClient{HTTPClient: *srv.Client()}
+	pc.SetToken("stale")
+	pc.ReauthFunc = func(context.Context) error { pc.SetToken("fresh"); return nil }
+	cl := &gophercloud.ServiceClient{ProviderClient: pc, Endpoint: srv.URL + "/"}
+	var out bytes.Buffer
+	if err := Run(context.Background(), cl, idA, 5, &out); err != nil || out.String() != "ok\n" {
+		t.Fatalf("out=%q err=%v tokens=%v", out.String(), err, tokens)
+	}
+	if len(tokens) < 2 || tokens[0] != "stale" || tokens[1] != "fresh" {
+		t.Fatalf("tokens sent = %v, want [stale fresh ...]", tokens)
+	}
+}
+
+func TestSanitizeEscapesBackslashAndLookalikes(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\u202eb":         `a\u202eb`,
+		`a\u202eb`:         `a\\u202eb`,
+		`\`:                `\\`,
+		"\u00a0":           `\u00a0`,
+		"\u3000":           `\u3000`,
+		"\ue000":           `\ue000`,
+		"\ufffe":           `\ufffe`,
+		"\uffff":           `\uffff`,
+		"\u0378":           `\u0378`,
+		"\u115f\u1160":     `\u115f\u1160`,
+		"\u3164\uffa0":     `\u3164\uffa0`,
+		"\U000f0000":       `\U000f0000`,
+		"caf\u00e9 \u4e2d": "caf\u00e9 \u4e2d",
+	} {
+		if got := Sanitize(in); got != want {
+			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := ErrorText(errors.New("a\nb")); got != `a\nb` {
+		t.Errorf("got %q", got)
+	}
+	if got := ErrorText(errors.New(`a\nb`)); got != `a\\nb` {
+		t.Errorf("a literal backslash-n must differ from an LF: got %q", got)
 	}
 }

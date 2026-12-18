@@ -28,13 +28,39 @@ import (
 	"testing"
 )
 
-// clearOS empties every OS_* variable, so nothing of the developer's
-// environment reaches clientconfig; t.Setenv restores them afterwards.
+// clearOS isolates the test from the machine: every OS_* variable is emptied,
+// HOME and XDG_CONFIG_HOME point at an empty temp directory and the working
+// directory is an empty one, so neither the developer's environment nor a
+// secure.yaml / clouds-public.yaml of the current directory or of
+// ~/.config/openstack reaches clientconfig (clouds.yaml is always named by
+// OS_CLIENT_CONFIG_FILE, which each test sets). t.Setenv and t.Chdir restore
+// everything afterwards. clientconfig also looks in /etc/openstack and asks
+// os/user (not $HOME, with cgo) for the home directory: a file it would then
+// read outside the temp directories makes the test skip, loudly, rather than
+// depend on the machine.
 func clearOS(t *testing.T) {
 	t.Helper()
 	for _, kv := range os.Environ() {
 		if k, _, _ := strings.Cut(kv, "="); strings.HasPrefix(k, "OS_") {
 			t.Setenv(k, "")
+		}
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Chdir(t.TempDir())
+	dirs := []string{"/etc/openstack"}
+	if u, err := user.Current(); err == nil && u.HomeDir != "" {
+		dirs = append(dirs, filepath.Join(u.HomeDir, ".config", "openstack"))
+	}
+	for _, d := range dirs {
+		for _, n := range []string{"clouds-public.yaml", "clouds-public.yml", "secure.yaml", "secure.yml"} {
+			if _, err := os.Stat(filepath.Join(d, n)); err == nil {
+				// In CI a skip is invisible (no -v): there it is a failure.
+				if os.Getenv("CI") != "" {
+					t.Fatalf("%s exists on this CI machine and clientconfig would read it", filepath.Join(d, n))
+				}
+				t.Skipf("%s exists on this machine and clientconfig would read it", filepath.Join(d, n))
+			}
 		}
 	}
 }
@@ -219,12 +245,12 @@ func TestMissingCAKeepsAnExistingTildeCACert(t *testing.T) {
 	}
 	cloudsYAML(t, "http://unused", "    cacert: ~/ca.pem\n")
 	var w bytes.Buffer
-	clouds, err := missingCA{warn: &w, seen: map[string]bool{}}.LoadCloudsYAML()
+	clouds, err := missingCA{cloud: "c", warn: &w, seen: map[string]bool{}}.LoadCloudsYAML()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := clouds["c"].CACertFile; got != "~/ca.pem" {
-		t.Fatalf("CACertFile = %q, want it kept", got)
+	if got, want := clouds["c"].CACertFile, filepath.Join(h, "ca.pem"); got != want {
+		t.Fatalf("CACertFile = %q, want it expanded to %q", got, want)
 	}
 	if w.Len() != 0 {
 		t.Fatalf("unexpected warning %q", w.String())
@@ -236,7 +262,7 @@ func TestMissingCABlanksAMissingTildeCACert(t *testing.T) {
 	home(t)
 	cloudsYAML(t, "http://unused", "    cacert: ~/nope.pem\n")
 	var w bytes.Buffer
-	clouds, err := missingCA{warn: &w, seen: map[string]bool{}}.LoadCloudsYAML()
+	clouds, err := missingCA{cloud: "c", warn: &w, seen: map[string]bool{}}.LoadCloudsYAML()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -501,5 +527,84 @@ func TestConnectFailsWhenOSCACertCannotBeUnset(t *testing.T) {
 	defer func() { unsetenv = old }()
 	if c, err := connect(context.Background(), "c", &bytes.Buffer{}); err == nil || c != nil || err.Error() != "boom" {
 		t.Fatalf("connect = %v, %v; want the unset error", c, err)
+	}
+}
+
+// Only the selected cloud's missing cacert is reported: another entry of the
+// same clouds.yaml, secure.yaml or clouds-public.yaml stays silent.
+func TestConnectWarnsOnlyForTheSelectedCloud(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, false)
+	h := home(t)
+	own, other := missingPath(t), missingPath(t)
+	cloudsYAML(t, ks.URL, "    cacert: "+own+"\n    profile: pub\n")
+	f := os.Getenv("OS_CLIENT_CONFIG_FILE")
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	extra := "  d:\n    auth:\n      auth_url: http://unused/v3\n    cacert: " + other + "\n"
+	if err := os.WriteFile(f, append(b, extra...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h, "secure.yaml"), []byte("clouds:\n  d:\n    cacert: "+other+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h, "clouds-public.yaml"), []byte("public-clouds:\n  pub: {}\n  unrelated:\n    cacert: "+other+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(h)
+	var w bytes.Buffer
+	if _, err := connect(context.Background(), "c", &w); err != nil {
+		t.Fatal(err)
+	}
+	if want := "console: warning: cacert " + own + " not found; ignoring it\n"; w.String() != want {
+		t.Fatalf("warning = %q, want exactly %q", w.String(), want)
+	}
+}
+
+// With no missing cacert on the selected cloud, a missing one elsewhere in the
+// files must print nothing at all.
+func TestConnectNoWarningWhenOnlyAnotherCloudHasAMissingCACert(t *testing.T) {
+	clearOS(t)
+	ks := fakeCloud(t, false)
+	cloudsYAML(t, ks.URL, "")
+	f := os.Getenv("OS_CLIENT_CONFIG_FILE")
+	b, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f, append(b, "  d:\n    cacert: "+missingPath(t)+"\n"...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var w bytes.Buffer
+	if _, err := connect(context.Background(), "c", &w); err != nil {
+		t.Fatal(err)
+	}
+	if w.Len() != 0 {
+		t.Fatalf("warning for an unselected cloud: %q", w.String())
+	}
+}
+
+// End to end: a cacert given as ~/ca.pem, existing under the (seamed) home
+// directory, is used against a TLS server that only it can verify. gophercloud
+// would expand "~" through os/user (internal/util.go:90-102), which may name
+// another home than the one tested for existence; the wrapper therefore hands
+// it the expanded path.
+func TestConnectUsesATildeCACert(t *testing.T) {
+	clearOS(t)
+	h := home(t)
+	ks := fakeCloud(t, true)
+	b := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ks.Certificate().Raw})
+	if err := os.WriteFile(filepath.Join(h, "ca.pem"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cloudsYAML(t, ks.URL, "    cacert: ~/ca.pem\n")
+	var w bytes.Buffer
+	if _, err := connect(context.Background(), "c", &w); err != nil {
+		t.Fatalf("a ~ cacert was not used: %v", err)
+	}
+	if w.Len() != 0 {
+		t.Fatalf("unexpected warning %q", w.String())
 	}
 }
