@@ -199,13 +199,15 @@ volume task runs one `osvm volume <verb>`, so they need osvm v0.244.0 or later
 `true`; `false`, `1`, `yes` or empty leave them off. An empty `ID`, `NAME`,
 `IMAGE`, `SIZE_GB`, `VOLUME` or `OS_CLOUD_NAME` is refused before osvm runs, and
 `ID` is passed after `--` so a value such as `--json` stays an id. A blank value
-(spaces, tabs) is refused like an empty one. Task also expands templates in a
+(spaces, tabs, or only zero-width characters U+200B, U+200C, U+200D, U+2060,
+U+FEFF) is refused like an empty one. Task also expands templates in a
 value given on the command line (`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the
 cloud name followed by `--confirm`), before any precondition runs, so a `{{`
 cannot be refused in the Taskfile. The result is one quoted shell word, so it
 does not turn into a flag or into `--confirm`, but it is not inert: a template
 in a value is expanded by Task and can read Task variables, environment
-variables and dotenv variables, whose values then appear in the printed command
+variables and dotenv variables (`ID='{{env "HOME"}}'` expands to the home
+directory path), whose values then appear in the printed command
 and in osvm's arguments. Never paste a name you did not type, and never pass
 `{{…}}`. See <https://taskfile.dev/reference/templating/>.
 

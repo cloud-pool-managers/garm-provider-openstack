@@ -8,8 +8,16 @@
 # Quoting: a value is parsed by Task's own shell, and a value sent over ssh is
 # parsed again by the login shell on the GARM host. So every variable is
 # written {{shellQuote .X}} in a local argument and
-# {{shellQuote (shellQuote .X)}} in a remote one: it stays one inert word in
+# {{shellQuote (shellQuote .X)}} in a remote one: it stays one word, inert to
 # both shells, whatever it contains.
+#
+# Templates: Task itself expands `{{...}}` in any value given on the command
+# line (X='{{env "HOME"}}'), for every task, BEFORE quoting and before any
+# precondition. The expansion can read Task, environment and dotenv variables,
+# whose values then appear in the printed command and in the program's
+# arguments. Never paste a name you did not type and never pass `{{...}}`.
+# See https://taskfile.dev/reference/templating/ and the note before
+# cloud:volume:list.
 #
 # Site-specific values never live in this repository. They are read from
 # ~/.config/garm-ci/garm.env (see README, "Operating with Taskfile"), for example:
@@ -540,7 +548,7 @@ tasks:
       vars: [OS_CLOUD_NAME]
     preconditions:
       - &cloud_set
-        sh: '{{if trim .OS_CLOUD_NAME}}true{{else}}false{{end}}'
+        sh: '{{if trim (regexReplaceAll `[\s\x{200B}\x{200C}\x{200D}\x{2060}\x{FEFF}]` .OS_CLOUD_NAME "")}}true{{else}}false{{end}}'
         msg: "OS_CLOUD_NAME is empty or blank"
     cmds:
       - osvm volume list --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .UNATTACHED) "true"}} --unattached{{end}}{{if eq (default "" .JSON) "true"}} --json{{end}}
@@ -552,7 +560,7 @@ tasks:
     preconditions:
       - *cloud_set
       - &id_set
-        sh: '{{if trim .ID}}true{{else}}false{{end}}'
+        sh: '{{if trim (regexReplaceAll `[\s\x{200B}\x{200C}\x{200D}\x{2060}\x{FEFF}]` .ID "")}}true{{else}}false{{end}}'
         msg: "ID is empty or blank"
     cmds:
       # The `--` makes ID a positional argument whatever it holds (ID=--json).
@@ -588,7 +596,7 @@ tasks:
       - *cloud_set
       - *id_set
       - &name_set
-        sh: '{{if trim .NAME}}true{{else}}false{{end}}'
+        sh: '{{if trim (regexReplaceAll `[\s\x{200B}\x{200C}\x{200D}\x{2060}\x{FEFF}]` .NAME "")}}true{{else}}false{{end}}'
         msg: "NAME is empty or blank"
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}}
@@ -615,9 +623,9 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if trim .IMAGE}}true{{else}}false{{end}}'
+      - sh: '{{if trim (regexReplaceAll `[\s\x{200B}\x{200C}\x{200D}\x{2060}\x{FEFF}]` .IMAGE "")}}true{{else}}false{{end}}'
         msg: "IMAGE is empty or blank"
-      - sh: '{{if trim .SIZE_GB}}true{{else}}false{{end}}'
+      - sh: '{{if trim (regexReplaceAll `[\s\x{200B}\x{200C}\x{200D}\x{2060}\x{FEFF}]` .SIZE_GB "")}}true{{else}}false{{end}}'
         msg: "SIZE_GB is empty or blank"
     cmds:
       - osvm volume create --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
@@ -629,7 +637,7 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if trim .VOLUME}}true{{else}}false{{end}}'
+      - sh: '{{if trim (regexReplaceAll `[\s\x{200B}\x{200C}\x{200D}\x{2060}\x{FEFF}]` .VOLUME "")}}true{{else}}false{{end}}'
         msg: "VOLUME is empty or blank"
     cmds:
       - osvm volume snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}
