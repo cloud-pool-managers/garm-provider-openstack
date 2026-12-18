@@ -171,20 +171,24 @@ tail is kept) applies, by up to about 13x in the worst case (the 3 bytes
 `ESC P LF` become a 38-byte marker plus the newline).
 `cloud:volume:delete ID=…` is always a dry run; the deletion
 is the separate task `cloud:volume:delete:confirm ID=…`, so no variable can turn
-one into the other.
+one into the other. A named volume has the same pair, with both `ID` and `NAME`
+required: `cloud:volume:delete:named` and `cloud:volume:delete:named:confirm`.
+The read-only `cloud:volume:list` (optional `UNATTACHED=true`, `JSON=true`) and
+`cloud:volume:show ID=…` wrap `osvm volume list` and `osvm volume show`; every
+volume task runs one `osvm volume <verb>`.
 
 Golden boot volume, so runners clone a Ceph volume instead of converting the
 image at every boot:
 
 ```sh
-task cloud:volume:from-image IMAGE=<image id> NAME=win-golden SIZE_GB=80
+task cloud:volume:create IMAGE=<image id> NAME=win-golden SIZE_GB=80
 task cloud:volume:snapshot VOLUME=<volume id> NAME=win-golden-snap
 # then set "boot_source_snapshot_id": "<snapshot id>" with garm:pool:extra-specs
 ```
 
 Both are idempotent, and neither deletes anything:
 
-- `cloud:volume:from-image` reuses the volume named `NAME`, waiting if it is
+- `cloud:volume:create` reuses the volume named `NAME`, waiting if it is
   still being built. It refuses that volume if it has no
   `volume_image_metadata` image id (its source cannot be confirmed), if it
   was made from another image, if it is smaller than `SIZE_GB`, or if it is in
