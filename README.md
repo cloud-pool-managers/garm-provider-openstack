@@ -196,7 +196,12 @@ volume task runs one `osvm volume <verb>`, so they need osvm v0.244.0 or later
 (fleettools). `UNATTACHED` and `JSON` switch on only for the literal value
 `true`; `false`, `1`, `yes` or empty leave them off. An empty `ID`, `NAME`,
 `IMAGE`, `SIZE_GB`, `VOLUME` or `OS_CLOUD_NAME` is refused before osvm runs, and
-`ID` is passed after `--` so a value such as `--json` stays an id.
+`ID` is passed after `--` so a value such as `--json` stays an id. A blank value
+(spaces, tabs) is refused like an empty one. Task also expands templates in a
+value given on the command line (`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the
+cloud name followed by `--confirm`), before any precondition runs, so a `{{`
+cannot be refused in the Taskfile; it stays one quoted word and never turns into
+a flag or into `--confirm`. Do not put `{{` in a value.
 
 Golden boot volume, so runners clone a Ceph volume instead of converting the
 image at every boot:
