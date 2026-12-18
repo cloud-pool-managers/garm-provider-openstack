@@ -19,10 +19,14 @@ import (
 	"context"
 	"encoding/pem"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gophercloud/gophercloud/v2"
 
 	"github.com/cloudbase/garm-provider-openstack/internal/console"
 )
@@ -65,6 +69,45 @@ func TestConnectOSCACERTSetenvFailureIsReported(t *testing.T) {
 		t.Fatalf("err = %v, want the setenv failure", err)
 	}
 }
+
+// logger records writes to two streams in one order.
+type logger struct {
+	log *[]string
+	tag string
+}
+
+func (l logger) Write(p []byte) (int, error) {
+	*l.log = append(*l.log, l.tag+":"+string(p))
+	return len(p), nil
+}
+
+// run announces on stderr before the output and again after its last line, so
+// a forged announce in the guest's text is never the last word.
+func TestRunAnnouncesBeforeAndAfterTheOutput(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_, _ = fmt.Fprint(w, `{"server":{"id":"`+id+`","name":"n"}}`)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"output":"boot ok\n"}`)
+	}))
+	defer srv.Close()
+	c := &gophercloud.ServiceClient{
+		ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+		Endpoint:       srv.URL + "/",
+	}
+	var log []string
+	if err := run(context.Background(), c, id, 5, logger{&log, "out"}, logger{&log, "err"}); err != nil {
+		t.Fatal(err)
+	}
+	ann := "err:console: a genuine marker in the output reads " + fmt.Sprintf("%q", console.UnterminatedMarker) + "\n"
+	want := []string{ann, "out:boot ok\n", ann}
+	if strings.Join(log, "|") != strings.Join(want, "|") {
+		t.Fatalf("writes = %q, want %q", log, want)
+	}
+}
+
+const id = "11111111-1111-4111-8111-111111111111"
 
 func TestAnnounceNamesTheMarker(t *testing.T) {
 	var w bytes.Buffer

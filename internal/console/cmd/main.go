@@ -57,11 +57,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "console: compute client:", console.ErrorText(err))
 		os.Exit(1)
 	}
-	announce(os.Stderr)
-	if err := console.Run(ctx, c, *name, *lines, os.Stdout); err != nil {
+	if err := run(ctx, c, *name, *lines, os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "console:", console.ErrorText(err))
 		os.Exit(1)
 	}
+}
+
+// run prints the log on stdout and announces the genuine marker on stderr
+// twice: before, and after the last line of output. The guest cannot write
+// after the last line, so the trailing announce cannot be imitated.
+func run(ctx context.Context, c *gophercloud.ServiceClient, name string, lines int, stdout, stderr io.Writer) error {
+	announce(stderr)
+	err := console.Run(ctx, c, name, lines, stdout)
+	announce(stderr)
+	return err
 }
 
 // announce tells, out of band (stderr, never in the guest's output), the

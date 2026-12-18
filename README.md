@@ -153,13 +153,21 @@ and as `\UNNNNNNNN` (8 hex digits, Go's rune-literal forms) above it, so an
 escape is never ambiguous with the text that follows it. Other control
 characters are shown as `\xNN`, and a backslash in the guest's text is doubled
 (`\\`), so every backslash in the output starts one of our escapes and guest
-text cannot imitate them. A string escape (OSC, DCS,
+text cannot imitate them; the printable look-alikes of the backslash (U+2216,
+U+29F5, U+29F9, U+FE68, U+FF3C) are escaped too, so trust only an ASCII `\`.
+The byte caps (256 KiB of output, 2048 bytes of an error text) cut on a
+boundary between escapes, never inside one. A string escape (OSC, DCS,
 SOS, PM, APC) that is never terminated is replaced by a marker
 `[unterminated escape <16 hex digits>]` whose digits are random per run. The
-command prints the genuine marker once on stderr before the log
+command prints the genuine marker on stderr before the log and again after its
+last line
 (`console: a genuine marker in the output reads "[unterminated escape ...]"`),
-so a reader can tell it from guest text that imitates it. Error texts are one
+so a reader can tell it from guest text that imitates it: a forged announce
+inside the log can never be the last one, since the guest cannot write after the
+last line. Error texts are one
 line (LF and CR shown as `\n` and `\r`) and capped at 2048 bytes. Known limits:
+Keystone responses (initial authentication and re-authentication) are outside
+the budget below;
 the HTTP response bodies read from Nova are capped at 4 MiB in total for one
 run (`MaxResponseBytes`, counted across the name lookup and the console call,
 by the announced length and by the bytes actually read); one byte more is an

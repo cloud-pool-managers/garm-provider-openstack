@@ -31,7 +31,7 @@ func FuzzSanitize(f *testing.F) {
 		"a\x1b\nb", "a\x1b", "\x1b[", "\x1b]", "\r\n\r", "\x00\x07\x08\x7f", "a\u009bb",
 		"a" + string(rune(0x202e)) + "b" + string(rune(0x2066)) + "c" + string(rune(0x200b)) + "d",
 		"\xff\xfe", "\x1b(\n\x1b\x01\x1b\x7f",
-		"a\u2028b\u2029c", `a\u202eb`, `\`, "\u00a0\u3164\uffa0\ue000\U0010ffff", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
+		"a\u2028b\u2029c", `a\u202eb`, `\`, "\uff3c\u2216\u29f5\u29f9\ufe68", "\u00a0\u3164\uffa0\ue000\U0010ffff", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
 	} {
 		f.Add(s)
 	}
@@ -44,7 +44,7 @@ func FuzzSanitize(f *testing.F) {
 			switch {
 			case r == '\n' || r == '\t':
 			case r == utf8.RuneError:
-			case !unicode.IsPrint(r), isFiller(r):
+			case !unicode.IsPrint(r), isFiller(r), isBackslashLookalike(r):
 				t.Fatalf("non-printable character %U for %q: %q", r, in, out)
 			}
 		}

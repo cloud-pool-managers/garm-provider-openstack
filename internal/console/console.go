@@ -247,13 +247,43 @@ const MaxErrorBytes = 2048
 func ErrorText(err error) string {
 	s := strings.ReplaceAll(sanitize(err.Error(), true), "\n", `\n`)
 	if len(s) > MaxErrorBytes {
-		s = s[:MaxErrorBytes]
-		for len(s) > 0 && !utf8.ValidString(s) {
-			s = s[:len(s)-1]
+		// Cut on a token boundary, never inside one of our escapes.
+		i := 0
+		for i < len(s) {
+			n := tokenLen(s, i)
+			if i+n > MaxErrorBytes {
+				break
+			}
+			i += n
 		}
-		s += "...[truncated]"
+		s = s[:i] + "...[truncated]"
 	}
 	return s
+}
+
+// tokenLen is the length in bytes of the output token at s[i]: one of our
+// escapes (\\ \n \r \xNN \uNNNN \UNNNNNNNN, every backslash of a sanitised
+// text starts one) or one UTF-8 character.
+func tokenLen(s string, i int) int {
+	if s[i] == '\\' && i+1 < len(s) {
+		n := 1
+		switch s[i+1] {
+		case '\\', 'n', 'r':
+			n = 2
+		case 'x':
+			n = 4
+		case 'u':
+			n = 6
+		case 'U':
+			n = 10
+		}
+		if i+n > len(s) {
+			n = len(s) - i
+		}
+		return n
+	}
+	_, n := utf8.DecodeRuneInString(s[i:])
+	return n
 }
 
 // Tail keeps the last lines lines of s, then the last maxBytes bytes (cut at a
@@ -269,10 +299,14 @@ func Tail(s string, lines, maxBytes int) string {
 	}
 	s = strings.Join(parts, "\n")
 	if len(s) > maxBytes {
-		s = s[len(s)-maxBytes:]
-		for len(s) > 0 && !utf8.RuneStart(s[0]) {
-			s = s[1:]
+		// Cut on a token boundary, never inside one of our escapes: tokenise
+		// the last line from its start (the lines before it are not read).
+		from := len(s) - maxBytes
+		i := strings.LastIndexByte(s[:from], '\n') + 1
+		for i < from {
+			i += tokenLen(s, i)
 		}
+		s = s[i:]
 	}
 	return s + "\n"
 }
@@ -344,7 +378,7 @@ func sanitize(s string, crAsText bool) string {
 		switch {
 		case r == utf8.RuneError && n == 1:
 			b.WriteRune(utf8.RuneError)
-		case !unicode.IsPrint(r) || isFiller(r):
+		case !unicode.IsPrint(r) || isFiller(r) || isBackslashLookalike(r):
 			// Not printable: C1 and other Cc, Cf (bidi controls, zero-width,
 			// tags), Co, Cs, unassigned and noncharacters, Zl/Zp (U+2028/2029),
 			// and every space but U+0020 (U+00A0, U+3000...). Fillers print as
@@ -355,6 +389,16 @@ func sanitize(s string, crAsText bool) string {
 		}
 	}
 	return b.String()
+}
+
+// isBackslashLookalike reports printable characters that look like the ASCII
+// backslash: only ASCII \ may start one of our escapes, so these are escaped.
+func isBackslashLookalike(r rune) bool {
+	switch r {
+	case 0x2216, 0x29F5, 0x29F9, 0xFE68, 0xFF3C:
+		return true
+	}
+	return false
 }
 
 // isFiller reports the Hangul and halfwidth Hangul fillers: letters (so
