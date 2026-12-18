@@ -1,0 +1,2 @@
+go test fuzz v1
+string("a\u20e0b\u20ebc\\\u0301\x01\u0301\u0334\u1abe")

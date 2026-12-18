@@ -150,6 +150,10 @@ func TestSanitizeEscapesBackslashLookalikes(t *testing.T) {
 		"\u27c8": `\u27c8`, "\u29f7": `\u29f7`, "\u3035": `\u3035`,
 		"\\\u0338": `\\\u0338`, "\\\u20dd": `\\\u20dd`, "\u0335\u0336\u0337": `\u0335\u0336\u0337`,
 		"\u20d2\u20d3": `\u20d2\u20d3`,
+		// Rule (b): a combining mark right after one of our escapes is escaped.
+		"\\\u0301": `\\\u0301`, "\x01\u0300": `\x01\u0300`, "\u202e\u0301": `\u202e\u0301`,
+		"\\\u0301\u0302": `\\\u0301\u0302`, "\\a\u0301": "\\\\a\u0301",
+		"a\u20e0": `a\u20e0`, "a\u20eb": `a\u20eb`, "a\u0334": `a\u0334`, "a\u1abe": `a\u1abe`,
 	} {
 		if got := Sanitize(in); got != want {
 			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)

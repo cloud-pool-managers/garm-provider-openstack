@@ -16,6 +16,8 @@ package console
 
 import (
 	"errors"
+	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -24,16 +26,42 @@ import (
 
 // oracleBackslash is the fuzz oracle's own copy of the look-alikes, written
 // out from confusables.txt (UTS #39 Version 18.0.0, 2026-08-06): sources whose
-// skeleton is U+005C or U+005C U+005C, plus U+20E5 and U+1F67D. It does not
+// skeleton starts with U+005C, plus U+1F67D, U+29F7 and U+3035. It does not
 // share code with the implementation, so a character dropped there fails here.
 var oracleBackslash = map[rune]bool{
 	0x2216: true, 0x29F5: true, 0x29F9: true, 0xFE68: true, 0xFF3C: true,
 	0x27CD: true, 0x1D20F: true, 0x1D23B: true, 0x31D4: true, 0x4E36: true,
 	0x2F02: true, 0x2572: true, 0x244A: true, 0x2CF9: true, 0x1F67D: true,
-	0x20E5: true, 0x27C8: true, 0x29F7: true, 0x3035: true,
-	0x0335: true, 0x0336: true, 0x0337: true, 0x0338: true,
-	0x20D2: true, 0x20D3: true, 0x20DD: true,
+	0x27C8: true, 0x29F7: true, 0x3035: true,
 }
+
+// oracleEnclosing is every code point of general category Me in
+// UnicodeData.txt (Unicode 18.0.0), written out: it does not depend on the
+// Unicode version of the Go toolchain either.
+var oracleEnclosing = map[rune]bool{
+	0x0488: true, 0x0489: true, 0x1ABE: true, 0x20DD: true, 0x20DE: true,
+	0x20DF: true, 0x20E0: true, 0x20E2: true, 0x20E3: true, 0x20E4: true,
+	0xA670: true, 0xA671: true, 0xA672: true,
+}
+
+// oracleOverlay is read from the committed copy of the lines of
+// UnicodeData.txt whose combining class is 1 (Overlay), not from overlayRunes.
+var oracleOverlay = func() map[rune]bool {
+	b, err := os.ReadFile("testdata/UnicodeData-ccc1.txt")
+	if err != nil {
+		panic(err)
+	}
+	m := map[rune]bool{}
+	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
+		f := strings.Split(l, ";")
+		cp, err := strconv.ParseUint(f[0], 16, 32)
+		if err != nil || f[3] != "1" {
+			panic("bad line " + l)
+		}
+		m[rune(cp)] = true
+	}
+	return m
+}()
 
 // oracleFiller is the oracle's own list of letters that print as blanks.
 var oracleFiller = map[rune]bool{0x115F: true, 0x1160: true, 0x3164: true, 0xFFA0: true}
@@ -48,6 +76,7 @@ func FuzzSanitize(f *testing.F) {
 		"a" + string(rune(0x202e)) + "b" + string(rune(0x2066)) + "c" + string(rune(0x200b)) + "d",
 		"\xff\xfe", "\x1b(\n\x1b\x01\x1b\x7f",
 		"a\u2028b\u2029c", `a\u202eb`, `\`, "\uff3c\u2216\u29f5\u29f9\ufe68", "\u00a0\u3164\uffa0\ue000\U0010ffff", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
+		"a\u20e0b\u20ebc", "\\\u0301", "\x01\u0301", "a\u0334\u1abe",
 	} {
 		f.Add(s)
 	}
@@ -60,8 +89,14 @@ func FuzzSanitize(f *testing.F) {
 			switch {
 			case r == '\n' || r == '\t':
 			case r == utf8.RuneError:
-			case !unicode.IsPrint(r), oracleFiller[r], oracleBackslash[r]:
+			case !unicode.IsPrint(r):
 				t.Fatalf("non-printable character %U for %q: %q", r, in, out)
+			case oracleFiller[r]:
+				t.Fatalf("blank-looking filler %U left for %q: %q", r, in, out)
+			case oracleBackslash[r]:
+				t.Fatalf("backslash look-alike %U left for %q: %q", r, in, out)
+			case oracleEnclosing[r], oracleOverlay[r]:
+				t.Fatalf("enclosing or overlay mark %U left for %q: %q", r, in, out)
 			}
 		}
 		// Every backslash starts a well-formed escape: \\, \xNN, \uNNNN or
