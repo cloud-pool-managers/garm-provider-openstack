@@ -8,8 +8,16 @@
 # Quoting: a value is parsed by Task's own shell, and a value sent over ssh is
 # parsed again by the login shell on the GARM host. So every variable is
 # written {{shellQuote .X}} in a local argument and
-# {{shellQuote (shellQuote .X)}} in a remote one: it stays one inert word in
+# {{shellQuote (shellQuote .X)}} in a remote one: it stays one word, inert to
 # both shells, whatever it contains.
+#
+# Templates: Task itself expands `{{...}}` in any value given on the command
+# line (X='{{env "HOME"}}'), for every task, BEFORE quoting and before any
+# precondition. The expansion can read Task, environment and dotenv variables,
+# whose values then appear in the printed command and in the program's
+# arguments. Never paste a name you did not type and never pass `{{...}}`.
+# See https://taskfile.dev/reference/templating/ and the note before
+# cloud:volume:list.
 #
 # Site-specific values never live in this repository. They are read from
 # ~/.config/garm-ci/garm.env (see README, "Operating with Taskfile"), for example:
@@ -519,7 +527,16 @@ tasks:
   # The volume tasks need osvm >= v0.244.0 (fleettools: the `osvm volume` verbs).
   # `requires` accepts an empty value, so each variable also gets a precondition
   # (the program true or false, chosen by the template): an empty ID, NAME, ...
-  # is refused before osvm runs, and so is a blank one (spaces, tabs).
+  # is refused before osvm runs, and so is a value with nothing visible in it:
+  # after removing whitespace (\s), separators (\p{Z}), format characters
+  # (\p{Cf}), controls (\p{Cc}) and the other Default_Ignorable_Code_Point
+  # members (Unicode DerivedCoreProperties.txt) nothing is left. RE2 has no
+  # property for that, so the members outside Cf, Z and Cc are listed: U+034F,
+  # U+115F-1160, U+17B4-17B5, U+180B-180D and U+180F (Mn, variation selectors),
+  # U+2065 (unassigned), U+3164, U+FFA0, U+FE00-FE0F (variation selectors),
+  # U+FFF0-FFF8 (unassigned) and U+E0000-E0FFF (tags, unassigned and variation
+  # selectors U+E0100-E01EF). None is excluded. The value itself is never
+  # modified: a padded value reaches osvm unchanged.
   #
   # Task expands templates inside a value given on the command line
   # (https://taskfile.dev/reference/templating/): ID='{{.OS_CLOUD_NAME}} --confirm'
@@ -540,7 +557,7 @@ tasks:
       vars: [OS_CLOUD_NAME]
     preconditions:
       - &cloud_set
-        sh: '{{if trim .OS_CLOUD_NAME}}true{{else}}false{{end}}'
+        sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .OS_CLOUD_NAME ""}}true{{else}}false{{end}}'
         msg: "OS_CLOUD_NAME is empty or blank"
     cmds:
       - osvm volume list --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .UNATTACHED) "true"}} --unattached{{end}}{{if eq (default "" .JSON) "true"}} --json{{end}}
@@ -552,7 +569,7 @@ tasks:
     preconditions:
       - *cloud_set
       - &id_set
-        sh: '{{if trim .ID}}true{{else}}false{{end}}'
+        sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .ID ""}}true{{else}}false{{end}}'
         msg: "ID is empty or blank"
     cmds:
       # The `--` makes ID a positional argument whatever it holds (ID=--json).
@@ -588,7 +605,7 @@ tasks:
       - *cloud_set
       - *id_set
       - &name_set
-        sh: '{{if trim .NAME}}true{{else}}false{{end}}'
+        sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .NAME ""}}true{{else}}false{{end}}'
         msg: "NAME is empty or blank"
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}}
@@ -615,9 +632,9 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if trim .IMAGE}}true{{else}}false{{end}}'
+      - sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .IMAGE ""}}true{{else}}false{{end}}'
         msg: "IMAGE is empty or blank"
-      - sh: '{{if trim .SIZE_GB}}true{{else}}false{{end}}'
+      - sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .SIZE_GB ""}}true{{else}}false{{end}}'
         msg: "SIZE_GB is empty or blank"
     cmds:
       - osvm volume create --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
@@ -629,7 +646,7 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if trim .VOLUME}}true{{else}}false{{end}}'
+      - sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\x{034F}\x{115F}\x{1160}\x{17B4}\x{17B5}\x{180B}-\x{180F}\x{2065}\x{3164}\x{FE00}-\x{FE0F}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .VOLUME ""}}true{{else}}false{{end}}'
         msg: "VOLUME is empty or blank"
     cmds:
       - osvm volume snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}
