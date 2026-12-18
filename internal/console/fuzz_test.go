@@ -113,6 +113,11 @@ func FuzzTail(f *testing.F) {
 		for _, b := range []int{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 100, math.MaxInt, math.MinInt} {
 			f.Add(s, 2, b)
 		}
+		// A negative line count counts as zero (testing.F.Add seeds).
+		for _, l := range []int{-1, math.MinInt} {
+			f.Add(s, l, 100)
+			f.Add(s, l, 0)
+		}
 	}
 	f.Fuzz(func(t *testing.T, in string, lines, maxBytes int) {
 		san := Sanitize(in)
