@@ -45,7 +45,10 @@ func (f fakeRT) RoundTrip(*http.Request) (*http.Response, error) { return f.resp
 
 func TestLimitTransportPropagatesTransportError(t *testing.T) {
 	want := errors.New("boom")
-	resp, err := limitTransport{base: fakeRT{err: want}, max: 10}.RoundTrip(&http.Request{})
+	// The fake also returns a response, so a guard that let the error through
+	// would be seen by the assertion below, not by a nil dereference.
+	live := &http.Response{ContentLength: 1, Body: io.NopCloser(strings.NewReader("x"))}
+	resp, err := limitTransport{base: fakeRT{resp: live, err: want}, max: 10}.RoundTrip(&http.Request{})
 	if !errors.Is(err, want) || resp != nil {
 		t.Fatalf("got resp=%v err=%v, want the transport error and no response", resp, err)
 	}
