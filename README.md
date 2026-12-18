@@ -207,16 +207,17 @@ empty one. This is not every value that renders blank: the set is open and
 depends on the font (U+1D159 and U+FFFC still pass). Separately, a value that is
 not well-formed UTF-8 (a lone or truncated byte, an overlong form, an encoded
 surrogate; Unicode D92, RFC 3629 section 4) is refused, without being echoed,
-whatever else it holds. The value itself is never modified. Task also expands templates in a
-value given on the command line (`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the
-cloud name followed by `--confirm`), before any precondition runs, so a `{{`
-cannot be refused in the Taskfile. The result is one quoted shell word, so it
-does not turn into a flag or into `--confirm`, but it is not inert: a template
-in a value is expanded by Task and can read Task variables, environment
-variables and dotenv variables (`ID='{{env "HOME"}}'` expands to the home
-directory path), whose values then appear in the printed command
-and in osvm's arguments. Never paste a name you did not type, and never pass
-`{{…}}`. See <https://taskfile.dev/reference/templating/>.
+whatever else it holds. The value itself is never modified. Task also expands
+templates in a value given on the command line
+(`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the cloud name followed by
+`--confirm`), before any precondition runs, so a `{{` cannot be refused in the
+Taskfile. The result is one quoted shell word, so it does not turn into a flag
+or into `--confirm`, but it is not inert: a template in a value is expanded by
+Task and can read Task variables, environment variables and dotenv variables
+(`ID='{{env "HOME"}}'` expands to the home directory path), whose values then
+appear in the printed command and in osvm's arguments. Never paste a name you
+did not type, and never pass `{{…}}`. See
+<https://taskfile.dev/reference/templating/>.
 
 Golden boot volume, so runners clone a Ceph volume instead of converting the
 image at every boot:
