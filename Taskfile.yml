@@ -536,7 +536,7 @@ tasks:
   # U+180B-180D, U+180F, U+FE00-FE0F and U+E0100-E01EF are covered by \p{M})
   # and U+2800 (Braille blank, not default-ignorable but renders blank).
   # This is NOT every value that looks blank: the set is open and depends on
-  # the font. U+1D159, U+16FE4 and U+FFFC still pass. The value itself is never
+  # the font. U+1D159 and U+FFFC still pass. The value itself is never
   # modified: a padded value reaches osvm unchanged.
   #
   # Task expands templates inside a value given on the command line

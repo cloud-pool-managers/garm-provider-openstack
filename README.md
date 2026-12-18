@@ -204,7 +204,7 @@ controls `\p{Cc}`, combining marks `\p{M}`, the other Unicode
 `Default_Ignorable_Code_Point` characters (U+115F, U+1160, U+2065, U+3164,
 U+FFA0, U+FFF0-FFF8, U+E0000-E0FFF) or U+2800 (Braille blank) is refused like an
 empty one. This is not every value that renders blank: the set is open and
-depends on the font (U+1D159, U+16FE4 and U+FFFC still pass). The value itself
+depends on the font (U+1D159 and U+FFFC still pass). The value itself
 is never modified. Task also expands templates in a
 value given on the command line (`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the
 cloud name followed by `--confirm`), before any precondition runs, so a `{{`
