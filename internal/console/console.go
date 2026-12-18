@@ -287,8 +287,12 @@ func tokenLen(s string, i int) int {
 }
 
 // Tail keeps the last lines lines of s, then the last maxBytes bytes (cut at a
-// rune boundary). The result ends with a newline unless it is empty.
+// token boundary: a whole rune, or a whole escape written by Sanitize, never
+// part of one). A negative lines or maxBytes counts as zero. The result ends
+// with a newline unless it is empty.
 func Tail(s string, lines, maxBytes int) string {
+	lines = max(lines, 0)
+	maxBytes = max(maxBytes, 0)
 	s = strings.TrimRight(s, "\n")
 	if s == "" {
 		return ""
@@ -393,9 +397,20 @@ func sanitize(s string, crAsText bool) string {
 
 // isBackslashLookalike reports printable characters that look like the ASCII
 // backslash: only ASCII \ may start one of our escapes, so these are escaped.
+//
+// The set is every source of confusables.txt (Unicode UTS #39, Version 18.0.0,
+// Date 2026-08-06, https://www.unicode.org/Public/security/latest/
+// confusables.txt) whose skeleton is U+005C, or U+005C U+005C (U+2CF9, U+244A:
+// two of them look like one). Three more are added by hand, absent from that
+// file: U+1F67D (a reviewed look-alike), and U+20E5 COMBINING REVERSE SOLIDUS
+// OVERLAY, a mark (so printable) that draws a backslash over the character
+// before it; escaping it is the only way to keep a drawn backslash out of the
+// output.
 func isBackslashLookalike(r rune) bool {
 	switch r {
-	case 0x2216, 0x29F5, 0x29F9, 0xFE68, 0xFF3C:
+	case 0x244A, 0x2216, 0x2572, 0x27CD, 0x29F5, 0x29F9, 0x2CF9, 0x2F02,
+		0x31D4, 0x4E36, 0xFE68, 0xFF3C, 0x1D20F, 0x1D23B,
+		0x20E5, 0x1F67D:
 		return true
 	}
 	return false

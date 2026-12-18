@@ -21,30 +21,64 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/gophercloud/gophercloud/v2"
 )
 
+// tokenRE is the escape grammar of Sanitize written out again, so that the cut
+// tests do not judge tokenLen with tokenLen: an escape is a backslash and one
+// of \, n, r, xNN, uNNNN, UNNNNNNNN; anything else is one rune. (A bare
+// backslash can never be produced, and matches as a rune the test rejects.)
+var tokenRE = regexp.MustCompile(`(?s)\\(?:\\|n|r|x[0-9a-f]{2}|u[0-9a-f]{4}|U[0-9a-f]{8})|.`)
+
 // boundaries returns the offsets at which a token of s starts, and len(s).
-func boundaries(s string) map[int]bool {
-	m := map[int]bool{}
-	for i := 0; i < len(s); i += tokenLen(s, i) {
-		m[i] = true
+func boundaries(t *testing.T, s string) map[int]bool {
+	t.Helper()
+	m := map[int]bool{len(s): true}
+	for _, loc := range tokenRE.FindAllStringIndex(s, -1) {
+		if s[loc[0]:loc[1]] == `\` {
+			t.Fatalf("bare backslash at %d in %q", loc[0], s)
+		}
+		m[loc[0]] = true
 	}
-	m[len(s)] = true
 	return m
 }
 
 // A cut of Tail's byte cap never lands inside one of our escapes: a doubled
 // backslash must not lose its first byte and leave `\u202e` looking real.
 func TestTailNeverSplitsAnEscape(t *testing.T) {
-	s := Sanitize(`\u202eEVIL` + strings.Repeat("a\u202e\U0001f600\x01\\", 40))
-	b := boundaries(s)
+	// Every escape kind: \\ \xNN \uNNNN \UNNNNNNNN (U+E0001 is a non-BMP
+	// non-printable rune).
+	s := Sanitize(`\u202eEVIL` + strings.Repeat("a\u202e\U0001f600\x01\\\U000e0001", 40))
+	for _, kind := range []string{`\\`, `\x01`, `\u202e`, `\U000e0001`} {
+		if !strings.Contains(s, kind) {
+			t.Fatalf("input lacks the escape %s", kind)
+		}
+	}
+	b := boundaries(t, s)
 	for max := 1; max < len(s); max++ {
 		got := strings.TrimSuffix(Tail(s, 10, max), "\n")
 		if !b[len(s)-len(got)] || !strings.HasSuffix(s, got) {
+			t.Fatalf("max=%d: %q starts inside a token", max, got)
+		}
+	}
+	// The mutant that took \x for 5 bytes let this return a forged \u202eEVIL.
+	forged := Sanitize("\x01" + `\u202eEVIL`)
+	if got := Tail(forged, 10, 10); got != "u202eEVIL\n" {
+		t.Fatalf("Tail = %q, want the text after the doubled backslash", got)
+	}
+	// A negative bound counts as zero instead of panicking.
+	for _, c := range [][2]int{{-1, 10}, {10, -1}, {-5, -5}} {
+		if got := Tail("a\nb\n", c[0], c[1]); got != "\n" && got != "" {
+			t.Fatalf("Tail(lines=%d, max=%d) = %q", c[0], c[1], got)
+		}
+	}
+	for max := 1; max <= len(forged); max++ {
+		got := strings.TrimSuffix(Tail(forged, 10, max), "\n")
+		if !boundaries(t, forged)[len(forged)-len(got)] {
 			t.Fatalf("max=%d: %q starts inside a token", max, got)
 		}
 	}
@@ -58,11 +92,15 @@ func TestTailNeverSplitsAnEscape(t *testing.T) {
 
 // ErrorText's cut is on a token boundary too.
 func TestErrorTextNeverSplitsAnEscape(t *testing.T) {
-	for pad := MaxErrorBytes - 12; pad <= MaxErrorBytes; pad++ {
-		msg := strings.Repeat("a", pad) + "\u202e\U0001f600\x01\\\nz"
+	for pad := MaxErrorBytes - 60; pad <= MaxErrorBytes; pad++ {
+		// \r and \n (2 bytes), \x01, \u202e, \U000e0001 and \\ all sit at the cut.
+		msg := strings.Repeat("a", pad) + "\u202e\U0001f600\x01\\\U000e0001\r\n\r\n\r\nz\r\n"
 		full := strings.ReplaceAll(sanitize(msg, true), "\n", `\n`)
 		got := strings.TrimSuffix(ErrorText(errors.New(msg)), "...[truncated]")
-		if !strings.HasPrefix(full, got) || !boundaries(full)[len(got)] || len(got) > MaxErrorBytes {
+		if !strings.Contains(full, `\r`) || !strings.Contains(full, `\n`) {
+			t.Fatalf("no \\r or \\n escape in %q", full)
+		}
+		if !strings.HasPrefix(full, got) || !boundaries(t, full)[len(got)] || len(got) > MaxErrorBytes {
 			t.Fatalf("pad=%d: cut %q splits a token", pad, got[max(0, len(got)-12):])
 		}
 	}
@@ -94,6 +132,9 @@ func TestOverflowOfTheConsoleCallOnAnErrorStatus(t *testing.T) {
 func TestSanitizeEscapesBackslashLookalikes(t *testing.T) {
 	for in, want := range map[string]string{
 		"\uff3c": `\uff3c`, "\u2216": `\u2216`, "\u29f5": `\u29f5`, "\u29f9": `\u29f9`, "\ufe68": `\ufe68`,
+		"\u27cd": `\u27cd`, "\U0001d20f": `\U0001d20f`, "\U0001d23b": `\U0001d23b`, "\u31d4": `\u31d4`,
+		"\u4e36": `\u4e36`, "\u2f02": `\u2f02`, "\u2572": `\u2572`, "\u244a": `\u244a`, "\u2cf9": `\u2cf9`,
+		"\U0001f67d": `\U0001f67d`, "a\u20e5": `a\u20e5`,
 	} {
 		if got := Sanitize(in); got != want {
 			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)
