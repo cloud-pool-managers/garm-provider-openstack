@@ -24,7 +24,6 @@
 package main
 
 import (
-	"bufio"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -44,24 +43,19 @@ func main() {
 }
 
 func run(src, dir string) error {
-	f, err := os.Open(src)
+	data, err := os.ReadFile(src)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
 	var lines []string
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		fields := strings.Split(sc.Text(), ";")
+	for _, l := range strings.Split(strings.TrimRight(string(data), "\n"), "\n") {
+		fields := strings.Split(l, ";")
 		if len(fields) < 4 {
-			return fmt.Errorf("short line %q", sc.Text())
+			return fmt.Errorf("short line %q", l)
 		}
 		if fields[3] == "1" {
-			lines = append(lines, sc.Text())
+			lines = append(lines, l)
 		}
-	}
-	if err := sc.Err(); err != nil {
-		return err
 	}
 	if len(lines) == 0 {
 		return fmt.Errorf("no code point of class 1 in %s", src)
