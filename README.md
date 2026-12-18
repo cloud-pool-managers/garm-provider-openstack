@@ -121,9 +121,9 @@ Operations: `garm:pools`, `garm:pool:show POOL=â€¦`, `garm:pool:min-idle POOL=â€
 (read-only: the tail of the Nova console log of one server, to see where a
 runner stops booting; refuses an unknown or ambiguous name, a `NAME` outside
 `[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, removes terminal
-escapes from the guest's text and shows invisible format characters (Unicode
-Cf) and U+2028 / U+2029 escaped, not stripped: `\uNNNN`, or `\UNNNNNNNN` above
-U+FFFF). It builds its compute client with gophercloud's
+escapes from the guest's text and shows every non-printable character
+escaped, not stripped: `\uNNNN`, or `\UNNNNNNNN` above U+FFFF; see Output
+hardening below). It builds its compute client with gophercloud's
 `clientconfig.NewServiceClient`: the region (`OS_REGION_NAME`, overridden by the
 entry's `region_name`), the endpoint interface, `verify`, the client certificate
 and an existing `cacert` (entry or `OS_CACERT`; `~/` is expanded, and inline PEM
@@ -142,17 +142,29 @@ system roots. A `cacert` that exists but is unreadable or malformed still fails.
 tasks it needs a Go toolchain. A Windows guest boots on VGA, not on the serial console, so the
 console log of a `garm-win` runner shows little or nothing; read its screen with
 `osvm screen-timeline --server <name>` (fleettools). Output hardening: the
-guest's text is untrusted. Terminal escapes are removed; Unicode format
-characters (Cf), the C1 controls and the line and paragraph separators
-U+2028 / U+2029 are not removed but shown escaped, as `\uNNNN` up to U+FFFF and
-as `\UNNNNNNNN` (8 hex digits, Go's rune-literal forms) above it, so an escape
-is never ambiguous with the text that follows it. A string escape (OSC, DCS,
+guest's text is untrusted. Terminal escapes are removed. Every character that
+is not printable (Go's `unicode.IsPrint`: the C1 controls, Unicode format
+characters such as bidirectional overrides and zero-width characters, private
+use, unassigned code points and noncharacters, the line and paragraph
+separators U+2028 / U+2029, and every space but U+0020, such as U+00A0 and
+U+3000), and the four Hangul fillers (U+115F, U+1160, U+3164, U+FFA0, which
+print as blanks), is not removed but shown escaped, as `\uNNNN` up to U+FFFF
+and as `\UNNNNNNNN` (8 hex digits, Go's rune-literal forms) above it, so an
+escape is never ambiguous with the text that follows it. Other control
+characters are shown as `\xNN`, and a backslash in the guest's text is doubled
+(`\\`), so every backslash in the output starts one of our escapes and guest
+text cannot imitate them. A string escape (OSC, DCS,
 SOS, PM, APC) that is never terminated is replaced by a marker
-`[unterminated escape <16 hex digits>]` whose digits are random per run, so
-guest text cannot imitate it. Error texts are one line (LF and CR shown as
-`\n` and `\r`) and capped at 2048 bytes. Known limits: every HTTP response body read from Nova is capped at
-4 MiB (`MaxResponseBytes`); a longer body is an error
-(`response body exceeds the size limit`), never a partial result. Nova's
+`[unterminated escape <16 hex digits>]` whose digits are random per run. The
+command prints the genuine marker once on stderr before the log
+(`console: a genuine marker in the output reads "[unterminated escape ...]"`),
+so a reader can tell it from guest text that imitates it. Error texts are one
+line (LF and CR shown as `\n` and `\r`) and capped at 2048 bytes. Known limits:
+the HTTP response bodies read from Nova are capped at 4 MiB in total for one
+run (`MaxResponseBytes`, counted across the name lookup and the console call,
+by the announced length and by the bytes actually read); one byte more is an
+error (`response body exceeds the size limit`), also when the status is an
+error, never a partial result. Nova's
 `length` counts lines, so it does not bound the byte size by itself, and
 sanitising can expand the text before the byte cap on the output (256 KiB, the
 tail is kept) applies, by up to about 13x in the worst case (the 3 bytes

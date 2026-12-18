@@ -55,6 +55,10 @@ func clearOS(t *testing.T) {
 	for _, d := range dirs {
 		for _, n := range []string{"clouds-public.yaml", "clouds-public.yml", "secure.yaml", "secure.yml"} {
 			if _, err := os.Stat(filepath.Join(d, n)); err == nil {
+				// In CI a skip is invisible (no -v): there it is a failure.
+				if os.Getenv("CI") != "" {
+					t.Fatalf("%s exists on this CI machine and clientconfig would read it", filepath.Join(d, n))
+				}
 				t.Skipf("%s exists on this machine and clientconfig would read it", filepath.Join(d, n))
 			}
 		}

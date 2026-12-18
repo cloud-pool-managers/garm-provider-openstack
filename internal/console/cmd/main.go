@@ -57,10 +57,17 @@ func main() {
 		fmt.Fprintln(os.Stderr, "console: compute client:", console.ErrorText(err))
 		os.Exit(1)
 	}
+	announce(os.Stderr)
 	if err := console.Run(ctx, c, *name, *lines, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "console:", console.ErrorText(err))
 		os.Exit(1)
 	}
+}
+
+// announce tells, out of band (stderr, never in the guest's output), the
+// nonce a genuine "unterminated escape" marker on stdout carries.
+func announce(w io.Writer) {
+	fmt.Fprintf(w, "console: a genuine marker in the output reads %q\n", console.UnterminatedMarker)
 }
 
 // missingCA is a clientconfig.YAMLOptsBuilder (requests.go:89, used through
@@ -140,6 +147,9 @@ func (m missingCA) blank(clouds map[string]clientconfig.Cloud, selected string) 
 // unsetenv is a seam so a test can force the failure of the unset.
 var unsetenv = os.Unsetenv
 
+// setenv is a seam like unsetenv.
+var setenv = os.Setenv
+
 var currentUser = user.Current
 
 // homeDir is a seam: os/user may read the passwd database, not $HOME.
@@ -207,10 +217,17 @@ func warnMissing(w io.Writer, path string) {
 // from a hook. When it names a missing file it is unset in THIS process only
 // (a process environment is private to it; no other process sees the change).
 func connect(ctx context.Context, cloud string, warn io.Writer) (*gophercloud.ServiceClient, error) {
-	if p := os.Getenv("OS_CACERT"); p != "" && absent(p) {
-		warnMissing(warn, p)
-		if err := unsetenv("OS_CACERT"); err != nil {
-			return nil, err
+	if p := os.Getenv("OS_CACERT"); p != "" {
+		if absent(p) {
+			warnMissing(warn, p)
+			if err := unsetenv("OS_CACERT"); err != nil {
+				return nil, err
+			}
+		} else if e, ok := expandTilde(p); ok && e != p && !strings.Contains(p, "-----BEGIN") {
+			// Same as for an entry's cacert: the file read is the file tested.
+			if err := setenv("OS_CACERT", e); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return clientconfig.NewServiceClient(ctx, "compute", &clientconfig.ClientOpts{
