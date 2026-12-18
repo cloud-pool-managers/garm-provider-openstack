@@ -64,6 +64,18 @@ func TestTailNeverSplitsAnEscape(t *testing.T) {
 		if !b[len(s)-len(got)] || !strings.HasSuffix(s, got) {
 			t.Fatalf("max=%d: %q starts inside a token", max, got)
 		}
+		// And it keeps as much as fits: the longest suffix of at most max bytes
+		// that starts on a token boundary (s has no line feed). Cutting one
+		// token too many, as `i <= from` does, fails here, not by a panic.
+		want := len(s)
+		for off := range b {
+			if len(s)-off <= max && off < want {
+				want = off
+			}
+		}
+		if len(got) != len(s)-want {
+			t.Fatalf("max=%d: kept %d bytes, the longest token-aligned suffix is %d", max, len(got), len(s)-want)
+		}
 	}
 	// The mutant that took \x for 5 bytes let this return a forged \u202eEVIL.
 	forged := Sanitize("\x01" + `\u202eEVIL`)
@@ -135,6 +147,9 @@ func TestSanitizeEscapesBackslashLookalikes(t *testing.T) {
 		"\u27cd": `\u27cd`, "\U0001d20f": `\U0001d20f`, "\U0001d23b": `\U0001d23b`, "\u31d4": `\u31d4`,
 		"\u4e36": `\u4e36`, "\u2f02": `\u2f02`, "\u2572": `\u2572`, "\u244a": `\u244a`, "\u2cf9": `\u2cf9`,
 		"\U0001f67d": `\U0001f67d`, "a\u20e5": `a\u20e5`,
+		"\u27c8": `\u27c8`, "\u29f7": `\u29f7`, "\u3035": `\u3035`,
+		"\\\u0338": `\\\u0338`, "\\\u20dd": `\\\u20dd`, "\u0335\u0336\u0337": `\u0335\u0336\u0337`,
+		"\u20d2\u20d3": `\u20d2\u20d3`,
 	} {
 		if got := Sanitize(in); got != want {
 			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)

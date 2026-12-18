@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\\\u0338\\\\\u20dd\u27c8\u29f7\u3035\u0335\u0336\u0337\u20d2\u20d3")

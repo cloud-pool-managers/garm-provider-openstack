@@ -400,17 +400,23 @@ func sanitize(s string, crAsText bool) string {
 //
 // The set is every source of confusables.txt (Unicode UTS #39, Version 18.0.0,
 // Date 2026-08-06, https://www.unicode.org/Public/security/latest/
-// confusables.txt) whose skeleton is U+005C, or U+005C U+005C (U+2CF9, U+244A:
-// two of them look like one). Three more are added by hand, absent from that
-// file: U+1F67D (a reviewed look-alike), and U+20E5 COMBINING REVERSE SOLIDUS
-// OVERLAY, a mark (so printable) that draws a backslash over the character
-// before it; escaping it is the only way to keep a drawn backslash out of the
-// output.
+// confusables.txt) whose skeleton STARTS with U+005C: U+005C alone, U+005C
+// U+005C (U+2CF9, U+244A) or U+005C U+1455 (U+27C8). Added by hand, absent
+// from that file:
+//   - U+1F67D and U+29F7 (REVERSE SOLIDUS WITH HORIZONTAL STROKE) and U+3035
+//     (VERTICAL KANA REPEAT MARK LOWER HALF): they are drawn as a backslash.
+//   - the combining marks that draw over the character before them and so can
+//     change a backslash into another glyph, or draw one: U+0335..U+0338
+//     (short/long stroke and solidus overlays), U+20D2 and U+20D3 (vertical
+//     line overlays), U+20DD (enclosing circle) and U+20E5 (reverse solidus
+//     overlay). They are marks, hence printable; a terminal would draw them
+//     on the preceding character, e.g. the second backslash of a doubled one.
 func isBackslashLookalike(r rune) bool {
 	switch r {
-	case 0x244A, 0x2216, 0x2572, 0x27CD, 0x29F5, 0x29F9, 0x2CF9, 0x2F02,
-		0x31D4, 0x4E36, 0xFE68, 0xFF3C, 0x1D20F, 0x1D23B,
-		0x20E5, 0x1F67D:
+	case 0x244A, 0x2216, 0x2572, 0x27CD, 0x27C8, 0x29F5, 0x29F7, 0x29F9,
+		0x2CF9, 0x2F02, 0x3035, 0x31D4, 0x4E36, 0xFE68, 0xFF3C, 0x1D20F,
+		0x1D23B, 0x1F67D,
+		0x0335, 0x0336, 0x0337, 0x0338, 0x20D2, 0x20D3, 0x20DD, 0x20E5:
 		return true
 	}
 	return false
