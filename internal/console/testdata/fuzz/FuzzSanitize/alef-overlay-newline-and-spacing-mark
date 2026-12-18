@@ -1,0 +1,2 @@
+go test fuzz v1
+string("a\U00010efcb\n\u0301\\\u0903\u0301")

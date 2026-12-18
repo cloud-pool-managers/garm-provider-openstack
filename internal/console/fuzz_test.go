@@ -45,9 +45,11 @@ var oracleEnclosing = map[rune]bool{
 }
 
 // oracleOverlay is read from the committed copy of the lines of
-// UnicodeData.txt whose combining class is 1 (Overlay), not from overlayRunes.
+// UnicodeData.txt of the marks that draw over the previous character (combining
+// class 1, or a mark whose name says OVERLAY), not from overlayRunes. Every
+// line must qualify, so a stray line in the extract fails loudly.
 var oracleOverlay = func() map[rune]bool {
-	b, err := os.ReadFile("testdata/UnicodeData-ccc1.txt")
+	b, err := os.ReadFile("testdata/UnicodeData-overlay.txt")
 	if err != nil {
 		panic(err)
 	}
@@ -55,7 +57,7 @@ var oracleOverlay = func() map[rune]bool {
 	for _, l := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		f := strings.Split(l, ";")
 		cp, err := strconv.ParseUint(f[0], 16, 32)
-		if err != nil || f[3] != "1" {
+		if err != nil || (f[3] != "1" && !(strings.HasPrefix(f[2], "M") && strings.Contains(f[1], "OVERLAY"))) {
 			panic("bad line " + l)
 		}
 		m[rune(cp)] = true
@@ -77,6 +79,7 @@ func FuzzSanitize(f *testing.F) {
 		"\xff\xfe", "\x1b(\n\x1b\x01\x1b\x7f",
 		"a\u2028b\u2029c", `a\u202eb`, `\`, "\uff3c\u2216\u29f5\u29f9\ufe68", "\u00a0\u3164\uffa0\ue000\U0010ffff", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
 		"a\u20e0b\u20ebc", "\\\u0301", "\x01\u0301", "a\u0334\u1abe",
+		"a\U00010efcb", "a\n\u0301", "\\\u0903\u0301",
 	} {
 		f.Add(s)
 	}

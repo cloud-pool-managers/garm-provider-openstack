@@ -17,6 +17,7 @@ limitations under the License.
 package console
 
 import (
+	"errors"
 	"slices"
 	"testing"
 	"unicode"
@@ -31,7 +32,7 @@ func TestOverlayTableMatchesCommittedUnicodeData(t *testing.T) {
 	}
 	slices.Sort(want)
 	if !slices.Equal(want, overlayRunes[:]) {
-		t.Fatalf("overlayRunes drifted from testdata/UnicodeData-ccc1.txt: got %U want %U", overlayRunes[:], want)
+		t.Fatalf("overlayRunes drifted from testdata/UnicodeData-overlay.txt: got %U want %U", overlayRunes[:], want)
 	}
 	if len(want) == 0 {
 		t.Fatal("empty overlay oracle")
@@ -51,6 +52,42 @@ func TestEveryEnclosingAndOverlayMarkIsEscaped(t *testing.T) {
 		if got := Sanitize("a" + string(r)); got == "a"+string(r) {
 			t.Errorf("enclosing %U left raw: %q", r, got)
 		}
+	}
+}
+
+func TestSpacingMarksAndChainsAfterEscape(t *testing.T) {
+	for in, want := range map[string]string{
+		"\\\u0903":        `\\\u0903`,
+		"\\\u0903\u0301":  `\\\u0903\u0301`,
+		"\\\u0903\u0301a": `\\\u0903\u0301a`,
+		"\\\u0903a\u0301": "\\\\\\u0903a\u0301",
+		"a\u0903":         "a\u0903",
+		"\x01\u0903":      `\x01\u0903`,
+	} {
+		if got := Sanitize(in); got != want {
+			t.Errorf("Sanitize(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Sanitize("a\U00010efc"); got != `a\U00010efc` {
+		t.Errorf("U+10EFC after a letter: %q", got)
+	}
+}
+
+func TestErrorTextEscapesMarkAfterNewline(t *testing.T) {
+	for in, want := range map[string]string{
+		"a\n\u0301":      `a\n\u0301`,
+		"a\n\u0903":      `a\n\u0903`,
+		"a\n\r\u0301":    `a\n\r\u0301`,
+		"a\nb\u0301":     "a\\nb\u0301",
+		"line\n":         `line\n`,
+		"\n\u0301\u0302": `\n\u0301\u0302`,
+	} {
+		if got := ErrorText(errors.New(in)); got != want {
+			t.Errorf("ErrorText(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if got := Sanitize("a\n\u0301"); got != "a\n\u0301" {
+		t.Errorf("Sanitize keeps the newline: %q", got)
 	}
 }
 
