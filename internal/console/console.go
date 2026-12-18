@@ -289,6 +289,11 @@ func tokenLen(s string, i int) int {
 		if i+n > len(s) {
 			n = len(s) - i
 		}
+		// A malformed escape (`\xa` before a multi-byte character) must not
+		// end inside a rune: stop at the next rune boundary.
+		for i+n < len(s) && !utf8.RuneStart(s[i+n]) {
+			n++
+		}
 		return n
 	}
 	_, n := utf8.DecodeRuneInString(s[i:])
