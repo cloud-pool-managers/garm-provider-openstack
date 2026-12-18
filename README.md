@@ -199,8 +199,10 @@ volume task runs one `osvm volume <verb>`, so they need osvm v0.244.0 or later
 `true`; `false`, `1`, `yes` or empty leave them off. An empty `ID`, `NAME`,
 `IMAGE`, `SIZE_GB`, `VOLUME` or `OS_CLOUD_NAME` is refused before osvm runs, and
 `ID` is passed after `--` so a value such as `--json` stays an id. A blank value
-(spaces, tabs, or only zero-width characters U+200B, U+200C, U+200D, U+2060,
-U+FEFF) is refused like an empty one. Task also expands templates in a
+(only whitespace, Unicode separators `\p{Z}`, format characters `\p{Cf}`,
+controls `\p{Cc}`, or other Unicode `Default_Ignorable_Code_Point` characters
+such as U+034F, U+115F, U+3164, U+FFA0 and the variation selectors) is refused
+like an empty one; the value itself is never modified. Task also expands templates in a
 value given on the command line (`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the
 cloud name followed by `--confirm`), before any precondition runs, so a `{{`
 cannot be refused in the Taskfile. The result is one quoted shell word, so it
