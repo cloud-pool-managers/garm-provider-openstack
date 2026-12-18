@@ -515,12 +515,28 @@ tasks:
     cmds:
       - go run -mod=vendor ./internal/console/cmd --cloud {{shellQuote .OS_CLOUD_NAME}} --name {{shellQuote .NAME}} --lines {{shellQuote (default "200" .LINES)}}
 
+  # Read-only. UNATTACHED=true keeps the orphans (no attachment, available);
+  # JSON=true prints one JSON object.
+  cloud:volume:list:
+    desc: "List the Cinder volumes of the project ([UNATTACHED=true] [JSON=true])"
+    requires:
+      vars: [OS_CLOUD_NAME]
+    cmds:
+      - osvm volume list --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .UNATTACHED) "true"}} --unattached{{end}}{{if eq (default "" .JSON) "true"}} --json{{end}}
+
+  cloud:volume:show:
+    desc: "Show one Cinder volume (ID=<volume id> [JSON=true]); exit 3 if absent"
+    requires:
+      vars: [ID, OS_CLOUD_NAME]
+    cmds:
+      - osvm volume show {{shellQuote .ID}} --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .JSON) "true"}} --json{{end}}
+
   cloud:volume:delete:
     desc: "Dry run: show what deleting one unattached unnamed volume would do (ID=<volume id>)"
     requires:
       vars: [ID, OS_CLOUD_NAME]
     cmds:
-      - osvm volume-delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}}
+      - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}}
 
   # A task of its own, so no variable (from the environment or garm.env) can
   # turn the dry run into a deletion.
@@ -529,22 +545,36 @@ tasks:
     requires:
       vars: [ID, OS_CLOUD_NAME]
     cmds:
-      - osvm volume-delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}} --confirm
+      - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --unnamed --id {{shellQuote .ID}} --confirm
+
+  cloud:volume:delete:named:
+    desc: "Dry run: show what deleting one unattached named volume would do (ID=<volume id> NAME=<volume name>)"
+    requires:
+      vars: [ID, NAME, OS_CLOUD_NAME]
+    cmds:
+      - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}}
+
+  cloud:volume:delete:named:confirm:
+    desc: "Delete one unattached named volume (ID=<volume id> NAME=<volume name>); run cloud:volume:delete:named first"
+    requires:
+      vars: [ID, NAME, OS_CLOUD_NAME]
+    cmds:
+      - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}} --confirm
 
   # Golden boot volume: convert the runner image once, snapshot it, and point
   # the pool's boot_source_snapshot_id at the snapshot (garm:pool:extra-specs).
   # Both verbs are idempotent by NAME: a re-run reuses the volume or snapshot
   # of that name (waiting if it is still being built) and never duplicates it.
-  cloud:volume:from-image:
+  cloud:volume:create:
     desc: "Convert an image to a named volume once (IMAGE=<image id> NAME=<volume name> SIZE_GB=<GiB>)"
     requires:
       vars: [IMAGE, NAME, SIZE_GB, OS_CLOUD_NAME]
     cmds:
-      - osvm volume-from-image --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
+      - osvm volume create --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
 
   cloud:volume:snapshot:
     desc: "Snapshot a volume under a name (VOLUME=<volume id> NAME=<snapshot name>); its id goes in boot_source_snapshot_id"
     requires:
       vars: [VOLUME, NAME, OS_CLOUD_NAME]
     cmds:
-      - osvm volume-snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}
+      - osvm volume snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}
