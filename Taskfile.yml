@@ -539,6 +539,14 @@ tasks:
   # the font. U+1D159 and U+FFFC still pass. The value itself is never
   # modified: a padded value reaches osvm unchanged.
   #
+  # A value that is not well-formed UTF-8 (Unicode Standard D92, RFC 3629 s.4:
+  # a lone or truncated byte, an overlong form, a surrogate encoded in UTF-8)
+  # is refused too, whatever else it holds. RE2 reads each bad byte as U+FFFD,
+  # which no class above matches, so a blank padded with one bad byte would
+  # pass; Go's %q prints such a byte as \xNN with NN >= 80 and nothing else
+  # does (controls give \x00-\x1f and \x7f), so the check looks for that and
+  # never prints the value. A literal U+FFFD is valid UTF-8 and still passes.
+  #
   # Task expands templates inside a value given on the command line
   # (https://taskfile.dev/reference/templating/): ID='{{.OS_CLOUD_NAME}} --confirm'
   # reaches the task as the cloud name plus --confirm. That happens BEFORE the
@@ -558,8 +566,8 @@ tasks:
       vars: [OS_CLOUD_NAME]
     preconditions:
       - &cloud_set
-        sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .OS_CLOUD_NAME ""}}true{{else}}false{{end}}'
-        msg: "OS_CLOUD_NAME is empty or blank"
+        sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .OS_CLOUD_NAME "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .OS_CLOUD_NAME)))}}true{{else}}false{{end}}'
+        msg: "OS_CLOUD_NAME is empty, blank or not valid UTF-8"
     cmds:
       - osvm volume list --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .UNATTACHED) "true"}} --unattached{{end}}{{if eq (default "" .JSON) "true"}} --json{{end}}
 
@@ -570,8 +578,8 @@ tasks:
     preconditions:
       - *cloud_set
       - &id_set
-        sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .ID ""}}true{{else}}false{{end}}'
-        msg: "ID is empty or blank"
+        sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .ID "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .ID)))}}true{{else}}false{{end}}'
+        msg: "ID is empty, blank or not valid UTF-8"
     cmds:
       # The `--` makes ID a positional argument whatever it holds (ID=--json).
       - osvm volume show --cloud {{shellQuote .OS_CLOUD_NAME}}{{if eq (default "" .JSON) "true"}} --json{{end}} -- {{shellQuote .ID}}
@@ -606,8 +614,8 @@ tasks:
       - *cloud_set
       - *id_set
       - &name_set
-        sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .NAME ""}}true{{else}}false{{end}}'
-        msg: "NAME is empty or blank"
+        sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .NAME "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .NAME)))}}true{{else}}false{{end}}'
+        msg: "NAME is empty, blank or not valid UTF-8"
     cmds:
       - osvm volume delete --cloud {{shellQuote .OS_CLOUD_NAME}} --id {{shellQuote .ID}} --name {{shellQuote .NAME}}
 
@@ -633,10 +641,10 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .IMAGE ""}}true{{else}}false{{end}}'
-        msg: "IMAGE is empty or blank"
-      - sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .SIZE_GB ""}}true{{else}}false{{end}}'
-        msg: "SIZE_GB is empty or blank"
+      - sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .IMAGE "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .IMAGE)))}}true{{else}}false{{end}}'
+        msg: "IMAGE is empty, blank or not valid UTF-8"
+      - sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .SIZE_GB "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .SIZE_GB)))}}true{{else}}false{{end}}'
+        msg: "SIZE_GB is empty, blank or not valid UTF-8"
     cmds:
       - osvm volume create --cloud {{shellQuote .OS_CLOUD_NAME}} --image {{shellQuote .IMAGE}} --name {{shellQuote .NAME}} --size-gb {{shellQuote .SIZE_GB}}
 
@@ -647,7 +655,7 @@ tasks:
     preconditions:
       - *cloud_set
       - *name_set
-      - sh: '{{if regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .VOLUME ""}}true{{else}}false{{end}}'
-        msg: "VOLUME is empty or blank"
+      - sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .VOLUME "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .VOLUME)))}}true{{else}}false{{end}}'
+        msg: "VOLUME is empty, blank or not valid UTF-8"
     cmds:
       - osvm volume snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}

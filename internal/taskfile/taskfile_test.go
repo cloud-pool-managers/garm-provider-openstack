@@ -1,0 +1,157 @@
+// Package taskfile_test drives the repository's Taskfile.yml with `task --dry`
+// to check the preconditions of the cloud:volume:* tasks. Nothing is executed:
+// --dry prints the commands and runs only the preconditions.
+package taskfile_test
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// preconditionExit is the exit code of `task` when a precondition is not met.
+const preconditionExit = 201
+
+type target struct {
+	task     string
+	defaults map[string]string // every required variable, with a valid value
+}
+
+var (
+	show     = target{"cloud:volume:show", map[string]string{"OS_CLOUD_NAME": "c", "ID": "i"}}
+	create   = target{"cloud:volume:create", map[string]string{"OS_CLOUD_NAME": "c", "NAME": "n", "IMAGE": "i", "SIZE_GB": "1"}}
+	snapshot = target{"cloud:volume:snapshot", map[string]string{"OS_CLOUD_NAME": "c", "VOLUME": "v", "NAME": "n"}}
+)
+
+// The six variables of the preconditions, each with a task that requires it.
+var variables = []struct {
+	name string
+	on   target
+}{
+	{"OS_CLOUD_NAME", show},
+	{"ID", show},
+	{"NAME", create},
+	{"IMAGE", create},
+	{"SIZE_GB", create},
+	{"VOLUME", snapshot},
+}
+
+// run returns the exit code of `task --dry` and its combined output.
+func run(t *testing.T, tg target, name, value string) (int, string) {
+	t.Helper()
+	if _, err := exec.LookPath("task"); err != nil {
+		if os.Getenv("CI") != "" {
+			t.Fatalf("task is not installed: %v", err)
+		}
+		t.Skip("task is not installed")
+	}
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--taskfile", filepath.Join(root, "Taskfile.yml"), "--dir", root, "--dry", tg.task}
+	for k, v := range tg.defaults {
+		if k != name {
+			args = append(args, k+"="+v)
+		}
+	}
+	args = append(args, name+"="+value)
+	cmd := exec.Command("task", args...)
+	// No developer dotenv file: HOME is empty, so the variables come from args only.
+	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+	var out bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &out
+	err = cmd.Run()
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return 0, out.String()
+	case errors.As(err, &ee):
+		return ee.ExitCode(), out.String()
+	default:
+		t.Fatal(err)
+		return -1, ""
+	}
+}
+
+func TestInvalidUTF8IsRefused(t *testing.T) {
+	bad := map[string]string{
+		"lone byte":                   "\xff",
+		"lone continuation byte":      "\x80",
+		"truncated multibyte":         "ab\xe2\x82",
+		"overlong encoding":           "\xc0\x80",
+		"overlong slash":              "a\xc0\xafb",
+		"surrogate encoded in UTF-8":  "\xed\xa0\x80",
+		"beyond U+10FFFF":             "\xf4\x90\x80\x80",
+		"blank plus one invalid byte": "\u2800 \t\xff",
+		"zero-width plus a bad byte":  "\u200b\xe2\x82",
+	}
+	for _, v := range variables {
+		for label, value := range bad {
+			t.Run(v.name+"/"+label, func(t *testing.T) {
+				code, out := run(t, v.on, v.name, value)
+				if code != preconditionExit {
+					t.Fatalf("exit %d, want %d (precondition refusal)", code, preconditionExit)
+				}
+				if !strings.Contains(out, v.name+" is empty, blank or not valid UTF-8") {
+					t.Fatalf("refusal does not name %s", v.name)
+				}
+				if strings.ContainsAny(out, "\xff\x80\xc0\xed\xe2\xf4") || strings.Contains(out, `\x`) {
+					t.Fatalf("output echoes the input")
+				}
+			})
+		}
+	}
+}
+
+func TestValidValuesPass(t *testing.T) {
+	good := map[string]string{
+		"plain":                    "abc",
+		"uuid":                     "11111111-2222-3333-4444-555555555555",
+		"number":                   "50",
+		"accented hyphenated":      "caf\u00e9-vol.1_x",
+		"image name":               "ubuntu-24.04 LTS",
+		"U+1D159":                  "\U0001D159",
+		"U+FFFC":                   "\uFFFC",
+		"literal U+FFFD":           "\uFFFD",
+		"literal backslash-x":      `a\xffb`,
+		"decomposed accent":        "e\u0301",
+		"padded value":             "  abc  ",
+		"four-byte valid sequence": "\U0001F600",
+	}
+	for _, v := range variables {
+		for label, value := range good {
+			t.Run(v.name+"/"+label, func(t *testing.T) {
+				if code, out := run(t, v.on, v.name, value); code != 0 {
+					t.Fatalf("exit %d, want 0; output:\n%s", code, out)
+				}
+			})
+		}
+	}
+}
+
+// The checks that predate the UTF-8 one still hold.
+func TestBlankIsRefused(t *testing.T) {
+	blank := map[string]string{
+		"empty":       "",
+		"spaces":      "   ",
+		"tab":         "\t",
+		"zero-width":  "\u200b",
+		"braille":     "\u2800",
+		"mark only":   "\u0301",
+		"hangul fill": "\u3164",
+	}
+	for _, v := range variables {
+		for label, value := range blank {
+			t.Run(v.name+"/"+label, func(t *testing.T) {
+				if code, _ := run(t, v.on, v.name, value); code != preconditionExit && code != 206 {
+					t.Fatalf("exit %d, want a refusal (%d or 206)", code, preconditionExit)
+				}
+			})
+		}
+	}
+}
