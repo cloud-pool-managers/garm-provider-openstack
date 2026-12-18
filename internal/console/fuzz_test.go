@@ -91,6 +91,43 @@ func FuzzSanitize(f *testing.F) {
 		if !utf8.ValidString(et) || strings.ContainsAny(et, "\n\r") || len(et) > MaxErrorBytes+len("...[truncated]") {
 			t.Fatalf("ErrorText is not one short valid line for %q: %q", in, et)
 		}
+		// The cut may drop line feeds, so the output is its own "input".
+		checkOutput(t, et, et, true)
+	})
+}
+
+// FuzzTail asserts what Tail promises on sanitised text: the byte bound, a
+// start on a token boundary that is not an orphaned mark, and every rule of
+// checkOutput. The corpus is committed under testdata/fuzz/FuzzTail.
+func FuzzTail(f *testing.F) {
+	for _, s := range []string{
+		"", "abc", "a\nb\nc\n", "xyz\u0301\u0302abc", "xyz\u0903abc", "xyz\u20ddabc",
+		"ab\n\u0301c", "x\\\u0301yz", "\xff\u0301a", "a\t\u0301b\u0301", "\u0301\u0302\u0303",
+	} {
+		for _, b := range []int{0, 1, 3, 6, 7, 100} {
+			f.Add(s, 2, b)
+		}
+	}
+	f.Fuzz(func(t *testing.T, in string, lines, maxBytes int) {
+		san := Sanitize(in)
+		got := Tail(san, lines, maxBytes)
+		if !utf8.ValidString(got) {
+			t.Fatalf("invalid UTF-8 for %q: %q", san, got)
+		}
+		if len(got) > max(maxBytes, 0)+1 {
+			t.Fatalf("%d bytes exceed the bound %d for %q: %q", len(got), maxBytes, san, got)
+		}
+		checkOutput(t, got, got, false)
+		body := strings.TrimSuffix(got, "\n")
+		full := strings.TrimRight(san, "\n")
+		if !strings.HasSuffix(full, body) {
+			t.Fatalf("not a suffix of the text for %q: %q", san, got)
+		}
+		if at := len(full) - len(body); at > 0 && full[at-1] != '\n' && body != "" {
+			if r, _ := utf8.DecodeRuneInString(body); unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
+				t.Fatalf("orphaned mark %U starts the cut for %q: %q", r, san, got)
+			}
+		}
 	})
 }
 

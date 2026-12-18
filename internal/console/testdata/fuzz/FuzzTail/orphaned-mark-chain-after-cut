@@ -1,0 +1,4 @@
+go test fuzz v1
+string("xyz\u0301\u0302\u0903\u20ddabc\ndef\u0301\u0302g")
+int(3)
+int(9)

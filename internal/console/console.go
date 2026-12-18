@@ -327,7 +327,7 @@ func Tail(s string, lines, maxBytes int) string {
 			// escaping them would need up to 10 bytes each, beyond maxBytes).
 			for i < len(s) {
 				r, n := utf8.DecodeRuneInString(s[i:])
-				if s[i] == '\\' || !unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
+				if !unicode.In(r, unicode.Mn, unicode.Mc, unicode.Me) {
 					break
 				}
 				i += n
