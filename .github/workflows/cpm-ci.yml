@@ -65,5 +65,12 @@ jobs:
           GOOS=plan9 GOARCH=amd64 go vet -mod=vendor -tags testing ./...
       - name: Format
         run: test -z "$(gofmt -l -s client provider config internal main.go)"
+      - name: Install task
+        # internal/taskfile drives Taskfile.yml with `task --dry`; its test fails
+        # under CI when task is missing.
+        shell: bash
+        run: |
+          GOTOOLCHAIN=auto GOBIN="$RUNNER_TEMP/bin" go install github.com/go-task/task/v3/cmd/task@v3.55.0
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - name: Unit tests
         run: go test -race -mod=vendor -tags testing -count=1 ./...
