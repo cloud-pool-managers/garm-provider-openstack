@@ -525,8 +525,11 @@ tasks:
   # (https://taskfile.dev/reference/templating/): ID='{{.OS_CLOUD_NAME}} --confirm'
   # reaches the task as the cloud name plus --confirm. That happens BEFORE the
   # preconditions run, so no precondition can see the `{{` and refuse it; the
-  # result still goes through shellQuote, so it stays one inert word and can
-  # never become a flag (--confirm is a separate task). Do not put `{{` in a value.
+  # result still goes through shellQuote, so it is one shell word and --confirm
+  # stays a separate task. But the word is NOT inert: a template in a value is
+  # expanded by Task and can read Task variables, environment variables and
+  # dotenv variables, whose values then appear in the printed command and in
+  # osvm's arguments. Never paste a name you did not type, and never pass `{{...}}`.
   #
   # Read-only. UNATTACHED=true keeps the orphans (no attachment, available);
   # JSON=true prints one JSON object. Only the literal value `true` switches

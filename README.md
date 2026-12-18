@@ -200,8 +200,12 @@ volume task runs one `osvm volume <verb>`, so they need osvm v0.244.0 or later
 (spaces, tabs) is refused like an empty one. Task also expands templates in a
 value given on the command line (`ID='{{.OS_CLOUD_NAME}} --confirm'` becomes the
 cloud name followed by `--confirm`), before any precondition runs, so a `{{`
-cannot be refused in the Taskfile; it stays one quoted word and never turns into
-a flag or into `--confirm`. Do not put `{{` in a value.
+cannot be refused in the Taskfile. The result is one quoted shell word, so it
+does not turn into a flag or into `--confirm`, but it is not inert: a template
+in a value is expanded by Task and can read Task variables, environment
+variables and dotenv variables, whose values then appear in the printed command
+and in osvm's arguments. Never paste a name you did not type, and never pass
+`{{…}}`. See <https://taskfile.dev/reference/templating/>.
 
 Golden boot volume, so runners clone a Ceph volume instead of converting the
 image at every boot:
