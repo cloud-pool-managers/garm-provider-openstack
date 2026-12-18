@@ -22,6 +22,20 @@ import (
 	"unicode/utf8"
 )
 
+// oracleBackslash is the fuzz oracle's own copy of the look-alikes, written
+// out from confusables.txt (UTS #39 Version 18.0.0, 2026-08-06): sources whose
+// skeleton is U+005C or U+005C U+005C, plus U+20E5 and U+1F67D. It does not
+// share code with the implementation, so a character dropped there fails here.
+var oracleBackslash = map[rune]bool{
+	0x2216: true, 0x29F5: true, 0x29F9: true, 0xFE68: true, 0xFF3C: true,
+	0x27CD: true, 0x1D20F: true, 0x1D23B: true, 0x31D4: true, 0x4E36: true,
+	0x2F02: true, 0x2572: true, 0x244A: true, 0x2CF9: true, 0x1F67D: true,
+	0x20E5: true,
+}
+
+// oracleFiller is the oracle's own list of letters that print as blanks.
+var oracleFiller = map[rune]bool{0x115F: true, 0x1160: true, 0x3164: true, 0xFFA0: true}
+
 // FuzzSanitize asserts what a terminal can rely on: nothing in the output can
 // move the cursor, set a title or reorder text, and no line of the input is
 // lost. The corpus is committed under testdata/fuzz/FuzzSanitize.
@@ -31,7 +45,7 @@ func FuzzSanitize(f *testing.F) {
 		"a\x1b\nb", "a\x1b", "\x1b[", "\x1b]", "\r\n\r", "\x00\x07\x08\x7f", "a\u009bb",
 		"a" + string(rune(0x202e)) + "b" + string(rune(0x2066)) + "c" + string(rune(0x200b)) + "d",
 		"\xff\xfe", "\x1b(\n\x1b\x01\x1b\x7f",
-		"a\u2028b\u2029c", `a\u202eb`, `\`, "\u00a0\u3164\uffa0\ue000\U0010ffff", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
+		"a\u2028b\u2029c", `a\u202eb`, `\`, "\uff3c\u2216\u29f5\u29f9\ufe68", "\u00a0\u3164\uffa0\ue000\U0010ffff", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
 	} {
 		f.Add(s)
 	}
@@ -44,7 +58,7 @@ func FuzzSanitize(f *testing.F) {
 			switch {
 			case r == '\n' || r == '\t':
 			case r == utf8.RuneError:
-			case !unicode.IsPrint(r), isFiller(r):
+			case !unicode.IsPrint(r), oracleFiller[r], oracleBackslash[r]:
 				t.Fatalf("non-printable character %U for %q: %q", r, in, out)
 			}
 		}

@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\uff3cu202eEVIL\u2216\u29f5x\\u202e")
