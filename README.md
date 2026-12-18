@@ -155,10 +155,15 @@ characters are shown as `\xNN`, and a backslash in the guest's text is doubled
 (`\\`), so every backslash in the output starts one of our escapes and guest
 text cannot imitate them; the printable look-alikes of the backslash are
 escaped too: every source of Unicode UTS #39 `confusables.txt` (Version 18.0.0,
-2026-08-06) whose skeleton is `\` or `\\` (U+244A, U+2216, U+2572, U+27CD,
+2026-08-06) whose skeleton starts with `\` (U+244A, U+2216, U+2572, U+27C8, U+27CD,
 U+29F5, U+29F9, U+2CF9, U+2F02, U+31D4, U+4E36, U+FE68, U+FF3C, U+1D20F,
-U+1D23B), plus U+1F67D and the combining U+20E5 (reverse solidus overlay),
-which draws a backslash over the character before it. Trust only an ASCII `\`.
+U+1D23B), plus U+1F67D, U+29F7, U+3035, and two classes of marks that draw
+over the character before them (a backslash included): every enclosing mark
+(`Me`, e.g. U+20E0) and every code point of canonical combining class 1
+(Overlay, e.g. U+0334, U+20EB), taken from UnicodeData 18.0.0 (table generated
+by `internal/console/gen`, checked against `testdata/UnicodeData-ccc1.txt`).
+Any combining mark (`Mn`/`Me`) right after a `\` or one of our escapes is
+escaped as well. Trust only an ASCII `\`.
 The byte caps (256 KiB of output, 2048 bytes of an error text) cut on a
 boundary between escapes, never inside one. A string escape (OSC, DCS,
 SOS, PM, APC) that is never terminated is replaced by a marker
