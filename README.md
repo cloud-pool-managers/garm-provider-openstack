@@ -120,9 +120,10 @@ Operations: `garm:pools`, `garm:pool:show POOL=…`, `garm:pool:min-idle POOL=�
 `cloud:inventory`, `cloud:console NAME=<server name or id> [LINES=200]`
 (read-only: the tail of the Nova console log of one server, to see where a
 runner stops booting; refuses an unknown or ambiguous name, a `NAME` outside
-`[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, strips terminal
+`[A-Za-z0-9._-]{1,128}`, and a `LINES` below 1 or above 2000, removes terminal
 escapes from the guest's text and shows invisible format characters (Unicode
-Cf) escaped as `\uNNNN`). It builds its compute client with gophercloud's
+Cf) and U+2028 / U+2029 escaped, not stripped: `\uNNNN`, or `\UNNNNNNNN` above
+U+FFFF). It builds its compute client with gophercloud's
 `clientconfig.NewServiceClient`: the region (`OS_REGION_NAME`, overridden by the
 entry's `region_name`), the endpoint interface, `verify`, the client certificate
 and an existing `cacert` (entry or `OS_CACERT`; `~/` is expanded, and inline PEM
@@ -133,16 +134,29 @@ clientconfig sets `verify` to true when the entry has none (vendored
 `OS_INSECURE` (`:797-801`). Only `verify: false` in the entry disables
 verification; the task adds no switch of its own. One case differs: a `cacert` file that does not exist, whether it comes from
 `clouds.yaml`, `secure.yaml`, `clouds-public.yaml` or `OS_CACERT`, is ignored
-with one warning on stderr (`console: warning: cacert <path> not found; ignoring
+with one warning on stderr, printed only for the selected `--cloud` (its own
+entry, and the public profile it names) and not for another cloud of the same
+files (`console: warning: cacert <path> not found; ignoring
 it`); verification stays on, against `OS_CACERT` if that file exists, else the
 system roots. A `cacert` that exists but is unreadable or malformed still fails. Unlike the osvm
 tasks it needs a Go toolchain. A Windows guest boots on VGA, not on the serial console, so the
 console log of a `garm-win` runner shows little or nothing; read its screen with
-`osvm screen-timeline --server <name>` (fleettools). Known limits: the response
-body is not capped client-side (Nova's `length` counts lines, so it does not
-bound the byte size), and sanitising can expand
-the text before the byte cap applies, by up to about 8x in the worst case (the
-3 bytes `ESC P LF` become a 21-byte marker plus the newline).
+`osvm screen-timeline --server <name>` (fleettools). Output hardening: the
+guest's text is untrusted. Terminal escapes are removed; Unicode format
+characters (Cf), the C1 controls and the line and paragraph separators
+U+2028 / U+2029 are not removed but shown escaped, as `\uNNNN` up to U+FFFF and
+as `\UNNNNNNNN` (8 hex digits, Go's rune-literal forms) above it, so an escape
+is never ambiguous with the text that follows it. A string escape (OSC, DCS,
+SOS, PM, APC) that is never terminated is replaced by a marker
+`[unterminated escape <16 hex digits>]` whose digits are random per run, so
+guest text cannot imitate it. Error texts are one line (LF and CR shown as
+`\n` and `\r`) and capped at 2048 bytes. Known limits: every HTTP response body read from Nova is capped at
+4 MiB (`MaxResponseBytes`); a longer body is an error
+(`response body exceeds the size limit`), never a partial result. Nova's
+`length` counts lines, so it does not bound the byte size by itself, and
+sanitising can expand the text before the byte cap on the output (256 KiB, the
+tail is kept) applies, by up to about 13x in the worst case (the 3 bytes
+`ESC P LF` become a 38-byte marker plus the newline).
 `cloud:volume:delete ID=…` is always a dry run; the deletion
 is the separate task `cloud:volume:delete:confirm ID=…`, so no variable can turn
 one into the other.

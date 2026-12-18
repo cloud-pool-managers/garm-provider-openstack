@@ -22,8 +22,12 @@ package console
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"regexp"
 	"strings"
 	"unicode"
@@ -42,7 +46,71 @@ const (
 	MaxBytes = 256 * 1024
 	// MaxNameLen is the longest accepted server name.
 	MaxNameLen = 128
+	// MaxResponseBytes caps every HTTP response body read from Nova. A
+	// longer body is an error, never a silent partial read.
+	MaxResponseBytes = 4 * 1024 * 1024
 )
+
+// ErrResponseTooLarge is returned (wrapped) when a response body is longer
+// than the cap given to LimitResponses.
+var ErrResponseTooLarge = errors.New("response body exceeds the size limit")
+
+// LimitResponses returns a copy of c whose HTTP responses are refused once
+// their body exceeds max bytes: reading past the cap fails with
+// ErrResponseTooLarge, and a Content-Length above it fails before any read.
+func LimitResponses(c *gophercloud.ServiceClient, max int64) *gophercloud.ServiceClient {
+	pc := *c.ProviderClient
+	base := pc.HTTPClient.Transport
+	if base == nil {
+		base = http.DefaultTransport
+	}
+	pc.HTTPClient.Transport = limitTransport{base: base, max: max}
+	cc := *c
+	cc.ProviderClient = &pc
+	return &cc
+}
+
+type limitTransport struct {
+	base http.RoundTripper
+	max  int64
+}
+
+func (t limitTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	resp, err := t.base.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	if resp.ContentLength > t.max {
+		_ = resp.Body.Close()
+		return nil, fmt.Errorf("%w (%d bytes announced, limit %d)", ErrResponseTooLarge, resp.ContentLength, t.max)
+	}
+	resp.Body = &limitBody{rc: resp.Body, left: t.max, max: t.max}
+	return resp, nil
+}
+
+type limitBody struct {
+	rc        io.ReadCloser
+	left, max int64
+}
+
+func (b *limitBody) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	// Ask for one byte more than is left: getting it proves the overflow.
+	if int64(len(p)) > b.left+1 {
+		p = p[:b.left+1]
+	}
+	n, err := b.rc.Read(p)
+	if int64(n) > b.left {
+		b.left = 0
+		return 0, fmt.Errorf("%w (limit %d)", ErrResponseTooLarge, b.max)
+	}
+	b.left -= int64(n)
+	return n, err
+}
+
+func (b *limitBody) Close() error { return b.rc.Close() }
 
 var nameRE = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
@@ -118,11 +186,11 @@ func Run(ctx context.Context, c *gophercloud.ServiceClient, name string, lines i
 	if err := ValidateLines(lines); err != nil {
 		return err
 	}
-	id, err := Resolve(ctx, c, name)
+	id, err := Resolve(ctx, LimitResponses(c, MaxResponseBytes), name)
 	if err != nil {
 		return err
 	}
-	raw, err := servers.ShowConsoleOutput(ctx, c, id, servers.ShowConsoleOutputOpts{Length: lines}).Extract()
+	raw, err := servers.ShowConsoleOutput(ctx, LimitResponses(c, MaxResponseBytes), id, servers.ShowConsoleOutputOpts{Length: lines}).Extract()
 	if err != nil {
 		return fmt.Errorf("console output of %s: %w", id, err)
 	}
@@ -139,9 +207,10 @@ func Run(ctx context.Context, c *gophercloud.ServiceClient, name string, lines i
 const MaxErrorBytes = 2048
 
 // ErrorText returns err as text safe to print: API error bodies carry
-// server-controlled text, so it is sanitised and cut to MaxErrorBytes.
+// server-controlled text, so it is sanitised and cut to MaxErrorBytes. The
+// result is one line: LF and CR are shown as the two characters \n and \r.
 func ErrorText(err error) string {
-	s := Sanitize(err.Error())
+	s := strings.ReplaceAll(sanitize(err.Error(), true), "\n", `\n`)
 	if len(s) > MaxErrorBytes {
 		s = s[:MaxErrorBytes]
 		for len(s) > 0 && !utf8.ValidString(s) {
@@ -177,8 +246,24 @@ func Tail(s string, lines, maxBytes int) string {
 // sequences (CSI, OSC, DCS/SOS/PM/APC strings, two-byte escapes) are removed
 // whole; CRLF becomes LF and a lone CR is dropped; every other control
 // character, the C1 range, bidirectional overrides and invalid UTF-8 are
-// shown as \xNN, \uNNNN or U+FFFD. Newline and tab are kept.
-func Sanitize(s string) string {
+// shown as \xNN, \uNNNN (code points up to U+FFFF) or \UNNNNNNNN (8 digits,
+// above U+FFFF), or U+FFFD. Format characters (Cf) and the line and paragraph
+// separators U+2028 / U+2029 are escaped, not removed. Newline and tab are
+// kept.
+func Sanitize(s string) string { return sanitize(s, false) }
+
+// escapeRune renders r as an unambiguous escape: 4 hex digits after \u, or 8
+// after \U (Go's rune literal forms, https://go.dev/ref/spec#Rune_literals).
+func escapeRune(b *strings.Builder, r rune) {
+	if r > 0xFFFF {
+		fmt.Fprintf(b, "\\U%08x", r)
+		return
+	}
+	fmt.Fprintf(b, "\\u%04x", r)
+}
+
+// sanitize is Sanitize; with crAsText a CR is shown as \r instead of dropped.
+func sanitize(s string, crAsText bool) string {
 	var b strings.Builder
 	b.Grow(len(s))
 	for i := 0; i < len(s); {
@@ -192,6 +277,9 @@ func Sanitize(s string) string {
 			}
 			continue
 		case c == '\r':
+			if crAsText {
+				b.WriteString(`\r`)
+			}
 			i++
 			continue
 		case c == '\n' || c == '\t':
@@ -213,9 +301,11 @@ func Sanitize(s string) string {
 		case r == utf8.RuneError && n == 1:
 			b.WriteRune(utf8.RuneError)
 		case r >= 0x80 && r <= 0x9f:
-			fmt.Fprintf(&b, "\\u%04x", r)
+			escapeRune(&b, r)
+		case r == 0x2028 || r == 0x2029: // Zl, Zp: line / paragraph separators
+			escapeRune(&b, r)
 		case unicode.Is(unicode.Cf, r): // bidi controls, zero-width, tags...
-			fmt.Fprintf(&b, "\\u%04x", r)
+			escapeRune(&b, r)
 		default:
 			b.WriteRune(r)
 		}
@@ -224,8 +314,18 @@ func Sanitize(s string) string {
 }
 
 // UnterminatedMarker replaces a string escape (OSC, DCS, SOS, PM, APC) that
-// ends at a line feed or at the end of the text instead of BEL or ST.
-const UnterminatedMarker = "[unterminated escape]"
+// ends at a line feed or at the end of the text instead of BEL or ST. It
+// carries a random per-process nonce, so guest text, written before the
+// process started, cannot imitate it.
+var UnterminatedMarker = "[unterminated escape " + newNonce() + "]"
+
+func newNonce() string {
+	var n [8]byte
+	if _, err := rand.Read(n[:]); err != nil {
+		panic("console: no random source: " + err.Error())
+	}
+	return hex.EncodeToString(n[:])
+}
 
 // skipEscape returns the index after the escape sequence starting at s[i], and
 // whether it was a string escape that had no BEL or ST terminator. A string

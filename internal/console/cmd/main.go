@@ -66,10 +66,15 @@ func main() {
 // missingCA is a clientconfig.YAMLOptsBuilder (requests.go:89, used through
 // ClientOpts.YAMLOpts at :84 and GetCloudFromYAML :195-201) that blanks the
 // cacert path of every entry whose file does not exist, and says so once.
+// Every missing path is blanked, but the warning is printed only for the
+// selected cloud: the entry of that name in clouds.yaml and secure.yaml, and
+// the public profile it names (its profile, else its cloud key,
+// requests.go:244) in clouds-public.yaml.
 type missingCA struct {
 	clientconfig.YAMLOpts
-	warn io.Writer
-	seen map[string]bool // clientconfig loads the file more than once
+	cloud string // the selected cloud
+	warn  io.Writer
+	seen  map[string]bool // clientconfig loads the file more than once
 }
 
 func (m missingCA) LoadCloudsYAML() (map[string]clientconfig.Cloud, error) {
@@ -77,7 +82,7 @@ func (m missingCA) LoadCloudsYAML() (map[string]clientconfig.Cloud, error) {
 	if err != nil {
 		return nil, err
 	}
-	return m.blank(clouds), nil
+	return m.blank(clouds, m.cloud), nil
 }
 
 // GetCloudFromYAML merges clouds-public.yaml (requests.go:247) and secure.yaml
@@ -87,7 +92,7 @@ func (m missingCA) LoadSecureCloudsYAML() (map[string]clientconfig.Cloud, error)
 	if err != nil {
 		return nil, err
 	}
-	return m.blank(clouds), nil
+	return m.blank(clouds, m.cloud), nil
 }
 
 func (m missingCA) LoadPublicCloudsYAML() (map[string]clientconfig.Cloud, error) {
@@ -95,18 +100,38 @@ func (m missingCA) LoadPublicCloudsYAML() (map[string]clientconfig.Cloud, error)
 	if err != nil {
 		return nil, err
 	}
-	return m.blank(clouds), nil
+	profile := m.cloud
+	if own, err := m.YAMLOpts.LoadCloudsYAML(); err == nil {
+		if c, ok := own[m.cloud]; ok {
+			if c.Profile != "" {
+				profile = c.Profile
+			} else if c.Cloud != "" {
+				profile = c.Cloud
+			}
+		}
+	}
+	return m.blank(clouds, profile), nil
 }
 
-func (m missingCA) blank(clouds map[string]clientconfig.Cloud) map[string]clientconfig.Cloud {
+// blank drops the missing cacert of every entry and warns for the entry named
+// selected only.
+func (m missingCA) blank(clouds map[string]clientconfig.Cloud, selected string) map[string]clientconfig.Cloud {
 	for k, c := range clouds {
 		if c.CACertFile != "" && absent(c.CACertFile) {
-			if !m.seen[c.CACertFile] {
+			if k == selected && !m.seen[c.CACertFile] {
 				m.seen[c.CACertFile] = true
 				warnMissing(m.warn, c.CACertFile)
 			}
 			c.CACertFile = ""
 			clouds[k] = c
+		} else if c.CACertFile != "" && !strings.Contains(c.CACertFile, "-----BEGIN") {
+			// An existing file: hand clientconfig the path we checked, with "~"
+			// expanded by homeDir, so the file read is the file tested (gophercloud
+			// expands "~" through os/user, which may name another home).
+			if p, ok := expandTilde(c.CACertFile); ok && p != c.CACertFile {
+				c.CACertFile = p
+				clouds[k] = c
+			}
 		}
 	}
 	return clouds
@@ -138,19 +163,31 @@ func absent(path string) bool {
 	if strings.Contains(path, "-----BEGIN") {
 		return false
 	}
-	if path[0] == '~' {
-		h, err := homeDir()
-		if err != nil {
-			return false
-		}
-		if len(path) == 1 {
-			path = h
-		} else if strings.HasPrefix(path, "~/") {
-			path = filepath.Join(h, path[2:])
-		}
+	path, ok := expandTilde(path)
+	if !ok {
+		return false
 	}
 	_, err := os.Stat(path)
 	return errors.Is(err, fs.ErrNotExist)
+}
+
+// expandTilde resolves a leading "~" or "~/" through homeDir; ok is false
+// when the home directory cannot be found. Any other path is returned as is.
+func expandTilde(path string) (string, bool) {
+	if path == "" || path[0] != '~' {
+		return path, true
+	}
+	h, err := homeDir()
+	if err != nil {
+		return path, false
+	}
+	if len(path) == 1 {
+		return h, true
+	}
+	if strings.HasPrefix(path, "~/") {
+		return filepath.Join(h, path[2:]), true
+	}
+	return path, true
 }
 
 func warnMissing(w io.Writer, path string) {
@@ -178,7 +215,7 @@ func connect(ctx context.Context, cloud string, warn io.Writer) (*gophercloud.Se
 	}
 	return clientconfig.NewServiceClient(ctx, "compute", &clientconfig.ClientOpts{
 		Cloud:    cloud,
-		YAMLOpts: missingCA{warn: warn, seen: map[string]bool{}},
+		YAMLOpts: missingCA{cloud: cloud, warn: warn, seen: map[string]bool{}},
 	})
 }
 

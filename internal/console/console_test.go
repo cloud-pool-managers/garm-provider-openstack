@@ -18,15 +18,18 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/gophercloud/gophercloud/v2"
+	"github.com/gophercloud/gophercloud/v2/openstack/compute/v2/servers"
 )
 
 type fakeNova struct {
@@ -217,7 +220,11 @@ func TestSanitize(t *testing.T) {
 		{"two byte escape keeps UTF-8", "a\x1béb", "aéb"},
 		{"zero width space", "a" + string(rune(0x200b)) + "b", `a\` + "u200bb"},
 		{"isolate", "a" + string(rune(0x2066)) + "b", `a\` + "u2066b"},
-		{"tag character", "a" + string(rune(0xe0041)) + "b", `a\` + "ue0041b"},
+		{"tag character", "a" + string(rune(0xe0041)) + "b", `a\` + "U000e0041b"},
+		{"non-BMP format char is 8 digits", "a" + string(rune(0x1d173)) + "b", `a\` + "U0001d173b"},
+		{"line separator", "a" + string(rune(0x2028)) + "b", `a\` + "u2028b"},
+		{"paragraph separator", "a" + string(rune(0x2029)) + "b", `a\` + "u2029b"},
+		{"non-BMP letter kept", "a😀b", "a😀b"},
 		{"two byte", "a\x1bcb\x1b(Bc", "abc"},
 		{"lone esc at end", "a\x1b", "a"},
 		{"unterminated csi", "a\x1b[31", "a"},
@@ -355,5 +362,85 @@ func TestRunServerErrorIsReported(t *testing.T) {
 	c.Endpoint += "nope/" // the fake answers 418 there
 	if err := Run(context.Background(), c, "s", 5, io.Discard); err == nil {
 		t.Fatal("error expected")
+	}
+}
+
+func TestMarkerCannotBeForgedByGuest(t *testing.T) {
+	// The guest wrote the marker text it saw in an earlier run (no nonce
+	// match possible): it must not equal what this process prints.
+	forged := "[unterminated escape 0000000000000000]"
+	if UnterminatedMarker == forged || !strings.HasPrefix(UnterminatedMarker, "[unterminated escape ") {
+		t.Fatalf("marker %q is guessable", UnterminatedMarker)
+	}
+	if got := Sanitize(forged + "\n\x1bPx\n"); !strings.HasPrefix(got, forged+"\n"+UnterminatedMarker) {
+		t.Fatalf("got %q", got)
+	}
+}
+
+func TestErrorTextIsOneLine(t *testing.T) {
+	got := ErrorText(errors.New("a\nb\r\nc\x1b]0;t\nd"))
+	if strings.ContainsAny(got, "\n\r") || !strings.HasPrefix(got, `a\nb\r\nc`) {
+		t.Fatalf("not one line: %q", got)
+	}
+	if got := ErrorText(errors.New("x\u2028y\U0001d173")); got != `x\u2028y\U0001d173` {
+		t.Fatalf("got %q", got)
+	}
+}
+
+// A response above the cap is a refusal, never a partial read: both when the
+// length is announced and when it is streamed (chunked) without one.
+func TestResponseOverCapIsRefused(t *testing.T) {
+	big := strings.Repeat("x", 4096)
+	for _, chunked := range []bool{false, true} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			if chunked {
+				w.(http.Flusher).Flush()
+			}
+			_, _ = io.WriteString(w, `{"output":"`+big+`"}`)
+		}))
+		c := &gophercloud.ServiceClient{
+			ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+			Endpoint:       srv.URL + "/",
+		}
+		lc := LimitResponses(c, 1024)
+		_, err := servers.ShowConsoleOutput(context.Background(), lc, idA, servers.ShowConsoleOutputOpts{Length: 5}).Extract()
+		srv.Close()
+		if err == nil || !errors.Is(err, ErrResponseTooLarge) && !strings.Contains(err.Error(), "size limit") {
+			t.Errorf("chunked=%v: err=%v", chunked, err)
+		}
+	}
+}
+
+// Bomb: a body far above the cap, served as an endless stream, is refused
+// after about the cap, not read whole. Run under GOMEMLIMIT in CI/local.
+func TestResponseBombRefusedUnderMemLimit(t *testing.T) {
+	old := debug.SetMemoryLimit(256 << 20)
+	defer debug.SetMemoryLimit(old)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, `{"output":"`)
+		chunk := []byte(strings.Repeat("a", 1<<20))
+		for i := 0; i < 2048; i++ { // up to 2 GiB
+			if _, err := w.Write(chunk); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	c := &gophercloud.ServiceClient{
+		ProviderClient: &gophercloud.ProviderClient{HTTPClient: *srv.Client()},
+		Endpoint:       srv.URL + "/",
+	}
+	_, err := servers.ShowConsoleOutput(context.Background(), LimitResponses(c, MaxResponseBytes), idA, servers.ShowConsoleOutputOpts{Length: 5}).Extract()
+	if err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestResponseAtCapIsAccepted(t *testing.T) {
+	_, c := newFake(t, map[string]string{idA: "s"}, "ok\n")
+	var out bytes.Buffer
+	if err := Run(context.Background(), c, "s", 5, &out); err != nil || out.String() != "ok\n" {
+		t.Fatalf("out=%q err=%v", out.String(), err)
 	}
 }

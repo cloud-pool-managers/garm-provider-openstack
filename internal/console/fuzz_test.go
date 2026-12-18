@@ -31,6 +31,7 @@ func FuzzSanitize(f *testing.F) {
 		"a\x1b\nb", "a\x1b", "\x1b[", "\x1b]", "\r\n\r", "\x00\x07\x08\x7f", "a\u009bb",
 		"a" + string(rune(0x202e)) + "b" + string(rune(0x2066)) + "c" + string(rune(0x200b)) + "d",
 		"\xff\xfe", "\x1b(\n\x1b\x01\x1b\x7f",
+		"a\u2028b\u2029c", "a\U000e0041b\U0001d173c", "[unterminated escape 00]\x1b]x",
 	} {
 		f.Add(s)
 	}
@@ -44,8 +45,8 @@ func FuzzSanitize(f *testing.F) {
 			case r == '\n' || r == '\t':
 			case r < 0x20, r == 0x7f, r >= 0x80 && r <= 0x9f:
 				t.Fatalf("control %U for %q: %q", r, in, out)
-			case unicode.Is(unicode.Cf, r):
-				t.Fatalf("format character %U for %q: %q", r, in, out)
+			case unicode.Is(unicode.Cf, r), r == 0x2028, r == 0x2029:
+				t.Fatalf("format or separator character %U for %q: %q", r, in, out)
 			}
 		}
 		if strings.Count(out, "\n") < strings.Count(in, "\n") {
