@@ -39,14 +39,17 @@ func setup(t *testing.T, data string, withTestdata bool) (src, dir string) {
 const sample = "0041;LATIN CAPITAL LETTER A;Lu;0;L;;;;;N;;;;0061;\n" +
 	"0334;COMBINING TILDE OVERLAY;Mn;1;NSM;;;;;N;;;;;\n" +
 	"0301;COMBINING ACUTE ACCENT;Mn;230;NSM;;;;;N;;;;;\n" +
-	"20EB;COMBINING LONG DOUBLE SOLIDUS OVERLAY;Mn;1;NSM;;;;;N;;;;;\n"
+	"20EB;COMBINING LONG DOUBLE SOLIDUS OVERLAY;Mn;1;NSM;;;;;N;;;;;\n" +
+	"10EFC;ARABIC COMBINING ALEF OVERLAY;Mn;0;NSM;;;;;N;;;;;\n" +
+	"16F4F;MIAO SIGN CONSONANT MODIFIER BAR;Mn;0;NSM;;;;;N;;;;;\n" +
+	"1234;A LETTER NAMED OVERLAY;Lo;0;L;;;;;N;;;;;\n"
 
 func TestRunWritesExtractAndTable(t *testing.T) {
 	src, dir := setup(t, sample, true)
 	if err := run(src, dir); err != nil {
 		t.Fatal(err)
 	}
-	ex, err := os.ReadFile(filepath.Join(dir, "testdata", "UnicodeData-ccc1.txt"))
+	ex, err := os.ReadFile(filepath.Join(dir, "testdata", "UnicodeData-overlay.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,10 +60,13 @@ func TestRunWritesExtractAndTable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, w := range []string{"package console", "var overlayRunes = [...]rune{", "\t0x0334,\n", "\t0x20EB,\n", "DO NOT EDIT"} {
+	for _, w := range []string{"package console", "var overlayRunes = [...]rune{", "\t0x0334,\n", "\t0x20EB,\n", "\t0x10EFC,\n", "DO NOT EDIT"} {
 		if !strings.Contains(string(tb), w) {
 			t.Errorf("table lacks %q:\n%s", w, tb)
 		}
+	}
+	if strings.Contains(string(tb), "0x16F4F") || strings.Contains(string(tb), "0x1234") {
+		t.Errorf("table holds a mark that is not an overlay, or a non-mark named OVERLAY:\n%s", tb)
 	}
 	if strings.Contains(string(tb), "0x0301") {
 		t.Errorf("table holds a ccc=230 mark:\n%s", tb)
