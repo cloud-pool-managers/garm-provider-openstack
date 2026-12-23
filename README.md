@@ -231,7 +231,8 @@ task cloud:image:build-windows:confirm <same variables>
 file and creates nothing. The build is the separate task
 `cloud:image:build-windows:confirm`, so no variable can turn one into the other.
 It uploads the ISO, boots a builder VM and takes up to 2 hours. `ISO`,
-`ISO_SHA256`, `NETWORK` and `SECURITY_GROUP` are required; `NAME` and `FLAVOR`
+`ISO_SHA256`, `NETWORK` and `SECURITY_GROUP` are required (`ISO_SHA256` must be
+64 lowercase hexadecimal digits, as `sha256sum` prints them); `NAME` and `FLAVOR`
 are passed only when set and non-empty (a whitespace-only value is refused),
 and `SPECIALIZED` must be unset, `true` or `false` (anything else is refused).
 Values are passed as `--flag=value`, so a leading `-` stays part of the value.

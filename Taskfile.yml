@@ -684,6 +684,9 @@ tasks:
       - &iso_sha_set
         sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .ISO_SHA256 "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .ISO_SHA256)))}}true{{else}}false{{end}}'
         msg: "ISO_SHA256 is empty, blank or not valid UTF-8"
+      - &iso_sha_hex
+        sh: '{{if regexMatch `\A[0-9a-f]{64}\z` .ISO_SHA256}}true{{else}}false{{end}}'
+        msg: "ISO_SHA256 must be 64 lowercase hexadecimal characters (sha256sum of the ISO)"
       - &network_set
         sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .NETWORK "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .NETWORK)))}}true{{else}}false{{end}}'
         msg: "NETWORK is empty, blank or not valid UTF-8"
@@ -700,7 +703,7 @@ tasks:
         sh: '{{if or (eq (default "" .FLAVOR) "") (and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .FLAVOR "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .FLAVOR))))}}true{{else}}false{{end}}'
         msg: "FLAVOR is blank or not valid UTF-8 (leave it unset for osvm's default)"
     cmds:
-      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}} --dry-run
+      - osvm image-build-windows --cloud={{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}} --dry-run
 
   # A task of its own, so no variable can turn the dry run into a build.
   cloud:image:build-windows:confirm:
@@ -711,10 +714,11 @@ tasks:
       - *cloud_set
       - *iso_set
       - *iso_sha_set
+      - *iso_sha_hex
       - *network_set
       - *sg_set
       - *opt_name_ok
       - *opt_flavor_ok
       - *specialized_ok
     cmds:
-      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}}
+      - osvm image-build-windows --cloud={{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}}

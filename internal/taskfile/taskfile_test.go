@@ -62,7 +62,17 @@ func run(t *testing.T, tg target, name, value string) (int, string) {
 	args = append(args, name+"="+value)
 	cmd := exec.Command("task", args...)
 	// No developer dotenv file: HOME is empty, so the variables come from args only.
-	cmd.Env = append(os.Environ(), "HOME="+t.TempDir())
+	// NAME, FLAVOR and SPECIALIZED exported in the developer's shell would
+	// otherwise become Taskfile variables of every run.
+	var env []string
+	for _, kv := range os.Environ() {
+		switch {
+		case strings.HasPrefix(kv, "NAME="), strings.HasPrefix(kv, "FLAVOR="), strings.HasPrefix(kv, "SPECIALIZED="):
+		default:
+			env = append(env, kv)
+		}
+	}
+	cmd.Env = append(env, "HOME="+t.TempDir())
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err = cmd.Run()
@@ -144,7 +154,8 @@ func TestValidValuesPass(t *testing.T) {
 }
 
 var (
-	buildArgs = map[string]string{"OS_CLOUD_NAME": "c", "ISO": "/x.iso", "ISO_SHA256": "ab", "NETWORK": "n", "SECURITY_GROUP": "sg"}
+	goodSHA   = strings.Repeat("ab", 32)
+	buildArgs = map[string]string{"OS_CLOUD_NAME": "c", "ISO": "/x.iso", "ISO_SHA256": goodSHA, "NETWORK": "n", "SECURITY_GROUP": "sg"}
 	build     = target{"cloud:image:build-windows", buildArgs}
 	confirm   = target{"cloud:image:build-windows:confirm", buildArgs}
 )
@@ -166,8 +177,69 @@ func TestImageRequiredVariablesAreChecked(t *testing.T) {
 					if strings.ContainsAny(out, "\xff") {
 						t.Fatalf("output echoes the input")
 					}
+					// The refusal must name the variable that is missing, not another.
+					if want := name + " is empty, blank or not valid UTF-8"; !strings.Contains(out, want) {
+						t.Fatalf("refusal does not say %q:\n%s", want, out)
+					}
 				})
 			}
+		}
+	}
+}
+
+// ISO_SHA256 must be 64 lowercase hex digits; anything else is refused before
+// osvm runs, and the refusal names the variable.
+func TestImageISOSHA256Format(t *testing.T) {
+	bad := map[string]string{
+		"too short":         "ab",
+		"63 digits":         goodSHA[:63],
+		"65 digits":         goodSHA + "a",
+		"upper case":        strings.ToUpper(goodSHA),
+		"0x prefix":         "0x" + goodSHA[2:],
+		"not hex":           strings.Repeat("g", 64),
+		"trailing newline":  goodSHA + "\n",
+		"leading space":     " " + goodSHA,
+		"sha256 prefix":     "sha256:" + goodSHA,
+		"embedded newline":  goodSHA[:32] + "\n" + goodSHA[32:],
+		"multiline pattern": goodSHA + "\n" + goodSHA,
+	}
+	for _, tg := range []target{build, confirm} {
+		for label, value := range bad {
+			t.Run(tg.task+"/"+label, func(t *testing.T) {
+				code, out := run(t, tg, "ISO_SHA256", value)
+				if code != preconditionExit {
+					t.Fatalf("exit %d, want %d\n%s", code, preconditionExit, out)
+				}
+				if !strings.Contains(out, "ISO_SHA256 must be 64 lowercase hexadecimal characters") {
+					t.Fatalf("refusal does not name ISO_SHA256:\n%s", out)
+				}
+			})
+		}
+		if code, out := run(t, tg, "ISO_SHA256", goodSHA); code != 0 {
+			t.Fatalf("%s: a valid digest was refused: exit %d\n%s", tg.task, code, out)
+		}
+	}
+}
+
+// --cloud is passed in the same --flag=value form as the other flags.
+func TestImageCloudFlagForm(t *testing.T) {
+	for _, tg := range []target{build, confirm} {
+		if _, out := run(t, tg, "OS_CLOUD_NAME", "a@b"); !strings.Contains(out, "--cloud='a@b'") && !strings.Contains(out, "--cloud=a@b") {
+			t.Fatalf("%s: --cloud not attached to its value:\n%s", tg.task, out)
+		}
+	}
+}
+
+// The task is driven by its arguments only: NAME, FLAVOR and SPECIALIZED
+// exported in the developer's shell must not leak into a run.
+func TestRunIgnoresExportedOptionalVariables(t *testing.T) {
+	t.Setenv("NAME", "leaked-name")
+	t.Setenv("FLAVOR", "leaked-flavor")
+	t.Setenv("SPECIALIZED", "true")
+	_, out := run(t, build, "NETWORK", "n")
+	for _, leak := range []string{"leaked-name", "leaked-flavor", "--specialized"} {
+		if strings.Contains(out, leak) {
+			t.Fatalf("exported variable leaked (%s):\n%s", leak, out)
 		}
 	}
 }
