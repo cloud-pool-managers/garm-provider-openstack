@@ -186,6 +186,16 @@ func TestImageOptionalVariables(t *testing.T) {
 			}
 		}
 	}
+	for _, v := range []string{"TRUE", "1", "yes"} {
+		for _, tg := range []target{build, confirm} {
+			if code, _ := run(t, tg, "SPECIALIZED", v); code != preconditionExit {
+				t.Fatalf("%s SPECIALIZED=%s: exit %d", tg.task, v, code)
+			}
+		}
+	}
+	if _, out := run(t, build, "ISO", "--dry-run"); !strings.Contains(out, "--iso=--dry-run") {
+		t.Fatalf("ISO not attached to its flag:\n%s", out)
+	}
 	if code, out := run(t, build, "SPECIALIZED", "false"); code != 0 || strings.Contains(out, "--specialized") {
 		t.Fatalf("SPECIALIZED=false: exit %d\n%s", code, out)
 	}

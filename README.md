@@ -232,8 +232,10 @@ file and creates nothing. The build is the separate task
 `cloud:image:build-windows:confirm`, so no variable can turn one into the other.
 It uploads the ISO, boots a builder VM and takes up to 2 hours. `ISO`,
 `ISO_SHA256`, `NETWORK` and `SECURITY_GROUP` are required; `NAME` and `FLAVOR`
-are passed only when set (a set but blank value is refused), and `SPECIALIZED`
-switches on only for the literal `true`. A specialized image skips sysprep: use
+are passed only when set and non-empty (a whitespace-only value is refused),
+and `SPECIALIZED` must be unset, `true` or `false` (anything else is refused).
+Values are passed as `--flag=value`, so a leading `-` stays part of the value.
+Variables exported in the environment are read too: check the dry run's output. A specialized image skips sysprep: use
 it for a pool whose extra-specs set `offline_hostname`.
 
 Golden boot volume, so runners clone a Ceph volume instead of converting the

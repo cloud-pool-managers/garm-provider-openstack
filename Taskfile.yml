@@ -693,11 +693,14 @@ tasks:
       - &opt_name_ok
         sh: '{{if or (eq (default "" .NAME) "") (and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .NAME "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .NAME))))}}true{{else}}false{{end}}'
         msg: "NAME is blank or not valid UTF-8 (leave it unset for osvm's default)"
+      - &specialized_ok
+        sh: '{{if or (eq (default "" .SPECIALIZED) "") (eq .SPECIALIZED "true") (eq .SPECIALIZED "false")}}true{{else}}false{{end}}'
+        msg: "SPECIALIZED must be unset, true or false"
       - &opt_flavor_ok
         sh: '{{if or (eq (default "" .FLAVOR) "") (and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .FLAVOR "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .FLAVOR))))}}true{{else}}false{{end}}'
         msg: "FLAVOR is blank or not valid UTF-8 (leave it unset for osvm's default)"
     cmds:
-      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso {{shellQuote .ISO}} --iso-sha256 {{shellQuote .ISO_SHA256}} --network {{shellQuote .NETWORK}} --security-group {{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name {{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor {{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}} --dry-run
+      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}} --dry-run
 
   # A task of its own, so no variable can turn the dry run into a build.
   cloud:image:build-windows:confirm:
@@ -712,5 +715,6 @@ tasks:
       - *sg_set
       - *opt_name_ok
       - *opt_flavor_ok
+      - *specialized_ok
     cmds:
-      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso {{shellQuote .ISO}} --iso-sha256 {{shellQuote .ISO_SHA256}} --network {{shellQuote .NETWORK}} --security-group {{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name {{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor {{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}}
+      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}}
