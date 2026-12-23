@@ -143,6 +143,69 @@ func TestValidValuesPass(t *testing.T) {
 	}
 }
 
+var (
+	buildArgs = map[string]string{"OS_CLOUD_NAME": "c", "ISO": "/x.iso", "ISO_SHA256": "ab", "NETWORK": "n", "SECURITY_GROUP": "sg"}
+	build     = target{"cloud:image:build-windows", buildArgs}
+	confirm   = target{"cloud:image:build-windows:confirm", buildArgs}
+)
+
+// The required variables of the image tasks are checked like the volume ones,
+// on the dry run and on the build.
+func TestImageRequiredVariablesAreChecked(t *testing.T) {
+	values := map[string]string{
+		"empty": "", "spaces": "   ", "braille": "\u2800", "zero-width": "\u200b", "bad utf-8": "\xff",
+	}
+	for _, tg := range []target{build, confirm} {
+		for _, name := range []string{"ISO", "ISO_SHA256", "NETWORK", "SECURITY_GROUP"} {
+			for label, value := range values {
+				t.Run(tg.task+"/"+name+"/"+label, func(t *testing.T) {
+					code, out := run(t, tg, name, value)
+					if code != preconditionExit {
+						t.Fatalf("exit %d, want %d", code, preconditionExit)
+					}
+					if strings.ContainsAny(out, "\xff") {
+						t.Fatalf("output echoes the input")
+					}
+				})
+			}
+		}
+	}
+}
+
+// NAME and FLAVOR are optional, but refused when set and blank.
+func TestImageOptionalVariables(t *testing.T) {
+	for _, tg := range []target{build, confirm} {
+		for _, name := range []string{"NAME", "FLAVOR"} {
+			for _, value := range []string{"  ", "\u2800", "\xff"} {
+				if code, _ := run(t, tg, name, value); code != preconditionExit {
+					t.Fatalf("%s %s=%q: exit %d, want %d", tg.task, name, value, code, preconditionExit)
+				}
+			}
+			if code, out := run(t, tg, name, "ok"); code != 0 {
+				t.Fatalf("%s %s=ok: exit %d\n%s", tg.task, name, code, out)
+			}
+		}
+	}
+	if code, out := run(t, build, "SPECIALIZED", "false"); code != 0 || strings.Contains(out, "--specialized") {
+		t.Fatalf("SPECIALIZED=false: exit %d\n%s", code, out)
+	}
+	if code, out := run(t, build, "SPECIALIZED", "true"); code != 0 || !strings.Contains(out, "--specialized") {
+		t.Fatalf("SPECIALIZED=true: exit %d\n%s", code, out)
+	}
+}
+
+// Only the dry-run task passes --dry-run, and only the confirm task builds.
+func TestImageDryRunSplit(t *testing.T) {
+	_, dry := run(t, build, "SPECIALIZED", "true")
+	if !strings.Contains(dry, "--dry-run") {
+		t.Fatalf("dry-run task lacks --dry-run:\n%s", dry)
+	}
+	_, built := run(t, confirm, "SPECIALIZED", "true")
+	if strings.Contains(built, "--dry-run") || !strings.Contains(built, "image-build-windows") {
+		t.Fatalf("confirm task wrong:\n%s", built)
+	}
+}
+
 // The checks that predate the UTF-8 one still hold.
 func TestBlankIsRefused(t *testing.T) {
 	blank := map[string]string{
