@@ -659,3 +659,62 @@ tasks:
         msg: "VOLUME is empty, blank or not valid UTF-8"
     cmds:
       - osvm volume snapshot --cloud {{shellQuote .OS_CLOUD_NAME}} --volume {{shellQuote .VOLUME}} --name {{shellQuote .NAME}}
+
+  # Windows runner image: `osvm image-build-windows` (fleettools; needs osvm
+  # >= v0.250.0 for --specialized). The same variable checks as the volume tasks
+  # apply (blank, zero-width, U+2800, not valid UTF-8; see the comment above
+  # cloud:volume:list, including the warning about `{{...}}` in a value).
+  # NAME and FLAVOR are optional: unset they are not passed (osvm picks its
+  # defaults), but a value that is set and blank is refused. SPECIALIZED switches
+  # on only for the literal value `true`.
+  #
+  # A SPECIALIZED image has no sysprep: use it for a pool whose extra-specs set
+  # offline_hostname (the clone is renamed offline). The build takes up to 2 h
+  # (osvm --timeout default) and creates a builder VM, an ISO upload and a
+  # private image: only the :confirm task does that.
+  cloud:image:build-windows:
+    desc: "Dry run: print the Windows runner image answer file, create nothing (ISO=<path> ISO_SHA256=<hex> NETWORK=<net> SECURITY_GROUP=<sg> [NAME=<image>] [SPECIALIZED=true] [FLAVOR=<flavor>])"
+    requires:
+      vars: [ISO, ISO_SHA256, NETWORK, SECURITY_GROUP, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - &iso_set
+        sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .ISO "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .ISO)))}}true{{else}}false{{end}}'
+        msg: "ISO is empty, blank or not valid UTF-8"
+      - &iso_sha_set
+        sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .ISO_SHA256 "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .ISO_SHA256)))}}true{{else}}false{{end}}'
+        msg: "ISO_SHA256 is empty, blank or not valid UTF-8"
+      - &network_set
+        sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .NETWORK "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .NETWORK)))}}true{{else}}false{{end}}'
+        msg: "NETWORK is empty, blank or not valid UTF-8"
+      - &sg_set
+        sh: '{{if and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .SECURITY_GROUP "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .SECURITY_GROUP)))}}true{{else}}false{{end}}'
+        msg: "SECURITY_GROUP is empty, blank or not valid UTF-8"
+      - &opt_name_ok
+        sh: '{{if or (eq (default "" .NAME) "") (and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .NAME "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .NAME))))}}true{{else}}false{{end}}'
+        msg: "NAME is blank or not valid UTF-8 (leave it unset for osvm's default)"
+      - &specialized_ok
+        sh: '{{if or (eq (default "" .SPECIALIZED) "") (eq .SPECIALIZED "true") (eq .SPECIALIZED "false")}}true{{else}}false{{end}}'
+        msg: "SPECIALIZED must be unset, true or false"
+      - &opt_flavor_ok
+        sh: '{{if or (eq (default "" .FLAVOR) "") (and (regexReplaceAll `[\s\p{Z}\p{Cf}\p{Cc}\p{M}\x{115F}\x{1160}\x{2065}\x{2800}\x{3164}\x{FFA0}\x{FFF0}-\x{FFF8}\x{E0000}-\x{E0FFF}]` .FLAVOR "") (not (regexMatch `(^|[^\\])(\\\\)*\\x[89a-f][0-9a-f]` (printf "%q" .FLAVOR))))}}true{{else}}false{{end}}'
+        msg: "FLAVOR is blank or not valid UTF-8 (leave it unset for osvm's default)"
+    cmds:
+      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}} --dry-run
+
+  # A task of its own, so no variable can turn the dry run into a build.
+  cloud:image:build-windows:confirm:
+    desc: "Build the Windows runner image (up to 2 h; a SPECIALIZED one is for a pool with offline_hostname); same variables as cloud:image:build-windows, run that first"
+    requires:
+      vars: [ISO, ISO_SHA256, NETWORK, SECURITY_GROUP, OS_CLOUD_NAME]
+    preconditions:
+      - *cloud_set
+      - *iso_set
+      - *iso_sha_set
+      - *network_set
+      - *sg_set
+      - *opt_name_ok
+      - *opt_flavor_ok
+      - *specialized_ok
+    cmds:
+      - osvm image-build-windows --cloud {{shellQuote .OS_CLOUD_NAME}} --iso={{shellQuote .ISO}} --iso-sha256={{shellQuote .ISO_SHA256}} --network={{shellQuote .NETWORK}} --security-group={{shellQuote .SECURITY_GROUP}}{{if ne (default "" .NAME) ""}} --name={{shellQuote .NAME}}{{end}}{{if ne (default "" .FLAVOR) ""}} --flavor={{shellQuote .FLAVOR}}{{end}}{{if eq (default "" .SPECIALIZED) "true"}} --specialized{{end}}

@@ -219,6 +219,25 @@ appear in the printed command and in osvm's arguments. Never paste a name you
 did not type, and never pass `{{…}}`. See
 <https://taskfile.dev/reference/templating/>.
 
+Windows runner image, built with `osvm image-build-windows` (osvm v0.250.0 or
+later for `--specialized`; the checks above apply to every variable):
+
+```sh
+task cloud:image:build-windows ISO=<installer.iso> ISO_SHA256=<hex> NETWORK=<network> SECURITY_GROUP=<group> [NAME=<image>] [FLAVOR=<flavor>] [SPECIALIZED=true]
+task cloud:image:build-windows:confirm <same variables>
+```
+
+`cloud:image:build-windows` always passes `--dry-run`: it prints the answer
+file and creates nothing. The build is the separate task
+`cloud:image:build-windows:confirm`, so no variable can turn one into the other.
+It uploads the ISO, boots a builder VM and takes up to 2 hours. `ISO`,
+`ISO_SHA256`, `NETWORK` and `SECURITY_GROUP` are required; `NAME` and `FLAVOR`
+are passed only when set and non-empty (a whitespace-only value is refused),
+and `SPECIALIZED` must be unset, `true` or `false` (anything else is refused).
+Values are passed as `--flag=value`, so a leading `-` stays part of the value.
+Variables exported in the environment are read too: check the dry run's output. A specialized image skips sysprep: use
+it for a pool whose extra-specs set `offline_hostname`.
+
 Golden boot volume, so runners clone a Ceph volume instead of converting the
 image at every boot:
 
