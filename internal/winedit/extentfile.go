@@ -21,10 +21,37 @@ type readWriterAt interface {
 // off of the file is byte base+DiskOffset+(off-FileOffset) of the device. It
 // reads and writes ONLY inside the file's own clusters; any access past its
 // size is refused before a single byte moves.
+//
+// Windows allocates a hive larger than what it has written to it so far. The
+// last zeros bytes of such a file read as zeros WHATEVER its clusters hold, and
+// a byte written there would not become part of the file: reads supply the
+// zeros without touching the device, and writes are refused.
 type extentFile struct {
-	dev  readWriterAt
-	ext  []ntfs.Extent
-	size int64
+	dev   readWriterAt
+	ext   []ntfs.Extent
+	size  int64
+	zeros int64
+}
+
+// errUninitialized refuses a write past the initialized size of the file.
+var errUninitialized = errors.New("the write reaches the part of the file Windows has not initialized")
+
+// setInitialized declares that only the first n bytes of the file are read
+// from and written to its clusters.
+func (f *extentFile) setInitialized(n int64) error {
+	if n < 0 || n > f.size {
+		return fmt.Errorf("initialized size %d is outside the file (%d bytes)", n, f.size)
+	}
+	f.zeros = f.size - n
+	return nil
+}
+
+// writable refuses a write of n bytes at off that leaves the initialized part.
+func (f *extentFile) writable(n int, off int64) error {
+	if init := f.size - f.zeros; int64(n) > init-off {
+		return fmt.Errorf("%w: %d bytes at %d, initialized up to %d", errUninitialized, n, off, init)
+	}
+	return nil
 }
 
 // newExtentFile validates an extent map: it must cover [0,size) with no gap
@@ -96,8 +123,9 @@ func (f *extentFile) ReadAt(p []byte, off int64) (int, error) {
 	if int64(n) > f.size-off {
 		n, short = int(f.size-off), true
 	}
+	stored := int(min(int64(n), max(0, f.size-f.zeros-off)))
 	read := 0
-	err := f.span(off, n, func(devOff int64, lo, hi int) error {
+	err := f.span(off, stored, func(devOff int64, lo, hi int) error {
 		m, err := f.dev.ReadAt(p[lo:hi], devOff)
 		read += m
 		if m == hi-lo {
@@ -111,6 +139,8 @@ func (f *extentFile) ReadAt(p []byte, off int64) (int, error) {
 	if err != nil {
 		return read, err
 	}
+	clear(p[stored:n])
+	read += n - stored
 	if short {
 		return read, io.EOF
 	}
@@ -118,10 +148,13 @@ func (f *extentFile) ReadAt(p []byte, off int64) (int, error) {
 }
 
 // WriteAt implements io.WriterAt. A write that does not lie wholly inside the
-// file is refused with nothing written.
+// initialized part of the file is refused with nothing written.
 func (f *extentFile) WriteAt(p []byte, off int64) (int, error) {
 	if off < 0 || off > f.size || int64(len(p)) > f.size-off {
 		return 0, fmt.Errorf("write of %d bytes at %d is outside the file (%d bytes)", len(p), off, f.size)
+	}
+	if err := f.writable(len(p), off); err != nil {
+		return 0, err
 	}
 	wrote := 0
 	err := f.span(off, len(p), func(devOff int64, lo, hi int) error {
@@ -143,6 +176,20 @@ func (f *extentFile) Sync() error {
 		return s.Sync()
 	}
 	return nil
+}
+
+// dryRun writes to the scratch copy of a hive and refuses what the hive itself
+// would refuse, so that an edit that cannot finish on the disk never starts.
+type dryRun struct {
+	memFile
+	hive *extentFile
+}
+
+func (d dryRun) WriteAt(p []byte, off int64) (int, error) {
+	if err := d.hive.writable(len(p), off); err != nil {
+		return 0, err
+	}
+	return d.memFile.WriteAt(p, off)
 }
 
 // memFile is an in-memory io.ReaderAt and io.WriterAt, the scratch copy a

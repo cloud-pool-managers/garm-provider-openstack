@@ -206,7 +206,7 @@ func (e Editor) edit(ctx context.Context, dev readWriterAt, size int64, runnerNa
 	if err != nil {
 		return err
 	}
-	if err := apply(ctx, h, scratch, targets); err != nil {
+	if err := apply(ctx, h, dryRun{scratch, hive}, targets); err != nil {
 		return err
 	}
 	if err := ctx.Err(); err != nil {
@@ -438,7 +438,10 @@ func hiveOf(dev readWriterAt, size int64, p gpt.Partition, ntfsLimit int64) (*ex
 		}
 		return nil, fmt.Errorf("%w: %v", errAbsent, err)
 	}
-	m, ok := fs.(ntfs.ExtentMapper)
+	m, ok := fs.(interface {
+		ntfs.ExtentMapper
+		ntfs.InitializedExtentMapper
+	})
 	if !ok {
 		return nil, errors.New("the NTFS driver cannot map extents")
 	}
@@ -449,9 +452,16 @@ func hiveOf(dev readWriterAt, size int64, p gpt.Partition, ntfsLimit int64) (*ex
 	if dirty {
 		return nil, fmt.Errorf("%w; the golden image must be shut down cleanly (not hibernated, no Fast Startup)", ErrDirtyVolume)
 	}
-	ext, err := m.Extents(HivePath)
+	ext, initialized, err := m.InitializedExtents(HivePath)
 	if err != nil {
 		return nil, fmt.Errorf("mapping %s: %w; the hive must be non-resident, uncompressed, unencrypted and not sparse", HivePath, err)
 	}
-	return newExtentFile(dev, p.StartOffset, p.Length, size, ext)
+	f, err := newExtentFile(dev, p.StartOffset, p.Length, size, ext)
+	if err != nil {
+		return nil, err
+	}
+	if err := f.setInitialized(initialized); err != nil {
+		return nil, fmt.Errorf("mapping %s: %w", HivePath, err)
+	}
+	return f, nil
 }

@@ -228,6 +228,9 @@ func (s *limitSpy) SetMaxDataSize(n int64) {
 func (s *limitSpy) Extents(p string) ([]ntfs.Extent, error) {
 	return s.Filesystem.(ntfs.ExtentMapper).Extents(p)
 }
+func (s *limitSpy) InitializedExtents(p string) ([]ntfs.Extent, int64, error) {
+	return s.Filesystem.(ntfs.InitializedExtentMapper).InitializedExtents(p)
+}
 func (s *limitSpy) VolumeFlags() (uint16, error) {
 	return s.Filesystem.(ntfs.ExtentMapper).VolumeFlags()
 }
