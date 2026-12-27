@@ -6,7 +6,7 @@ require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/cloudbase/garm-provider-common v0.1.10
 	github.com/go-filesystems/interface v0.6.0
-	github.com/go-filesystems/ntfs v0.7.2
+	github.com/go-filesystems/ntfs v0.8.0
 	github.com/go-mswin/regf v0.2.0
 	github.com/go-volumes/gpt v0.2.0
 	github.com/google/uuid v1.6.0

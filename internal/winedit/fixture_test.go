@@ -264,6 +264,11 @@ func (a *attrs) resident(typ uint32, name string, content []byte) {
 }
 
 func (a *attrs) nonResident(typ uint32, size uint64, runlist []byte, lastVCN uint64) {
+	a.nonResidentInit(typ, size, size, runlist, lastVCN)
+}
+
+// nonResidentInit is nonResident with an initialized size of its own.
+func (a *attrs) nonResidentInit(typ uint32, size, initialized uint64, runlist []byte, lastVCN uint64) {
 	runOff := 0x40
 	total := runOff + len(runlist)
 	if total%8 != 0 {
@@ -277,7 +282,7 @@ func (a *attrs) nonResident(typ uint32, size uint64, runlist []byte, lastVCN uin
 	binary.LittleEndian.PutUint16(r[0x20:], uint16(runOff))
 	binary.LittleEndian.PutUint64(r[0x28:], size)
 	binary.LittleEndian.PutUint64(r[0x30:], size)
-	binary.LittleEndian.PutUint64(r[0x38:], size)
+	binary.LittleEndian.PutUint64(r[0x38:], initialized)
 	copy(r[runOff:], runlist)
 	a.buf.Write(r)
 }
@@ -399,6 +404,13 @@ type volume struct {
 // buildNTFS makes an NTFS volume holding the hive at HivePath. When dirty is
 // set the volume carries the NTFS dirty flag.
 func buildNTFS(hive []byte, dirty bool) *volume {
+	return buildNTFSInit(hive, len(hive), dirty)
+}
+
+// buildNTFSInit is buildNTFS with only the first initialized bytes of the hive
+// file initialized: the clusters behind the rest hold hive[initialized:], which
+// a reader of the file must never see.
+func buildNTFSInit(hive []byte, initialized int, dirty bool) *volume {
 	hc := (len(hive) + cluster - 1) / cluster
 	a, bn := hc/2, hc-hc/2
 	startA := int64(softwareLCN + softwareClusters + 4)
@@ -451,7 +463,7 @@ func buildNTFS(hive []byte, dirty bool) *volume {
 	x = attrs{}
 	x.resident(attrStdInfo, "", std)
 	x.resident(attrFileNameT, "", fileNameBody(recConfig, "SYSTEM", false))
-	x.nonResident(attrDataT, uint64(len(hive)), runlist(runs...), uint64(hc-1))
+	x.nonResidentInit(attrDataT, uint64(len(hive)), uint64(initialized), runlist(runs...), uint64(hc-1))
 	put(recSystemHive, fileRecord(false, x.done()))
 
 	// a neighbour whose bytes must survive any edit

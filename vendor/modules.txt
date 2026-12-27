@@ -25,7 +25,7 @@ github.com/felixge/httpsnoop
 # github.com/go-filesystems/interface v0.6.0
 ## explicit; go 1.27.1
 github.com/go-filesystems/interface
-# github.com/go-filesystems/ntfs v0.7.2
+# github.com/go-filesystems/ntfs v0.8.0
 ## explicit; go 1.27.4
 github.com/go-filesystems/ntfs
 # github.com/go-mswin/regf v0.2.0

@@ -291,6 +291,8 @@ type fsWrap struct {
 	statErr  error
 	dirtyErr error
 	extErr   error
+	initSize *int64 // the initialized size reported instead of the real one
+	ext      []ntfs.Extent
 }
 
 func (w *fsWrap) Stat(p string) (filesystem.Stat, error) {
@@ -304,6 +306,19 @@ func (w *fsWrap) Extents(p string) ([]ntfs.Extent, error) {
 		return nil, w.extErr
 	}
 	return w.m.Extents(p)
+}
+func (w *fsWrap) InitializedExtents(p string) ([]ntfs.Extent, int64, error) {
+	if w.extErr != nil {
+		return nil, 0, w.extErr
+	}
+	ext, n, err := w.m.(ntfs.InitializedExtentMapper).InitializedExtents(p)
+	if w.initSize != nil {
+		n = *w.initSize
+	}
+	if w.ext != nil {
+		ext = w.ext
+	}
+	return ext, n, err
 }
 func (w *fsWrap) SetMaxDataSize(n int64)       { w.Filesystem.(ntfs.DataLimiter).SetMaxDataSize(n) }
 func (w *fsWrap) VolumeFlags() (uint16, error) { return w.m.VolumeFlags() }
@@ -362,11 +377,19 @@ func TestDriverStepsKeepTheirCause(t *testing.T) {
 		{"extents", func(f filesystem.Filesystem) filesystem.Filesystem {
 			return &fsWrap{Filesystem: f, m: f.(ntfs.ExtentMapper), extErr: boom}
 		}, "mapping", boom},
+		{"extent outside the volume", func(f filesystem.Filesystem) filesystem.Filesystem {
+			return &fsWrap{Filesystem: f, m: f.(ntfs.ExtentMapper), ext: []ntfs.Extent{{DiskOffset: 1 << 50, Length: 4096}}}
+		}, "extent 0 leaves the volume", nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			withDriver(t, c.wrap)
 			e := newEnv(t, bothSets, 63, false)
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("a driver failure must be refused with an error, got a panic: %v", r)
+				}
+			}()
 			err := e.mustFailWith(t, "runner-1", c.want)
 			if c.is != nil && !errors.Is(err, c.is) {
 				t.Fatalf("%v is not %v", err, c.is)
