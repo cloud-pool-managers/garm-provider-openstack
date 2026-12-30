@@ -79,7 +79,26 @@ func newExtentFile(dev readWriterAt, base, limit, devSize int64, ext []ntfs.Exte
 		out[i] = ntfs.Extent{FileOffset: e.FileOffset, DiskOffset: base + e.DiskOffset, Length: e.Length}
 		size += e.Length
 	}
+	if err := disjoint(out); err != nil {
+		return nil, err
+	}
 	return &extentFile{dev: dev, ext: out, size: size}, nil
+}
+
+// disjoint refuses two extents that share a byte of the device. Such a file is
+// corrupt: a write to one part of it would change another part, which the
+// scratch copy of the dry run does not show. The extents must be non-empty and
+// end inside the device.
+func disjoint(ext []ntfs.Extent) error {
+	byDisk := append([]ntfs.Extent(nil), ext...)
+	sort.Slice(byDisk, func(i, j int) bool { return byDisk[i].DiskOffset < byDisk[j].DiskOffset })
+	for i := 1; i < len(byDisk); i++ {
+		a, b := byDisk[i-1], byDisk[i]
+		if b.DiskOffset < a.DiskOffset+a.Length {
+			return fmt.Errorf("two extents share the same clusters: %+v and %+v", a, b)
+		}
+	}
+	return nil
 }
 
 // Size is the file length in bytes.
