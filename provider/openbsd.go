@@ -19,7 +19,9 @@ package provider
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -166,7 +168,19 @@ func composeOpenBSDUserData(bp params.BootstrapInstance, tools params.RunnerAppl
 	if len(bytes.TrimSpace(extra.RunnerInstallTemplate)) == 0 {
 		return nil, errors.New("openbsd runners need the runner_install_template that GARM sends for openbsd pools")
 	}
-	script, err := cloudconfig.GetRunnerInstallScript(bp, tools, bp.Name)
+	// The wrapper travels through JSON below, which would alter invalid UTF-8.
+	if !utf8.Valid(extra.RunnerInstallTemplate) {
+		return nil, errors.New("the runner_install_template must be valid UTF-8")
+	}
+	// GARM has already rendered its wrapper, and a "{{" found in it comes from a
+	// URL or a proxy value. It is handed to the library as data of a fixed
+	// template, never as template text. Marshalling bytes and strings cannot fail.
+	wrapped := bp
+	wrapped.ExtraSpecs, _ = json.Marshal(cloudconfig.CloudConfigSpec{
+		RunnerInstallTemplate: []byte("{{ .ExtraContext.wrapper }}"),
+		ExtraContext:          map[string]string{"wrapper": string(extra.RunnerInstallTemplate)},
+	})
+	script, err := cloudconfig.GetRunnerInstallScript(wrapped, tools, bp.Name)
 	if err != nil {
 		return nil, fmt.Errorf("failed to render the install script: %w", err)
 	}
@@ -184,7 +198,10 @@ func composeOpenBSDUserData(bp params.BootstrapInstance, tools params.RunnerAppl
 		}
 		caFile := openBSDConfDir + "/ca.pem"
 		files = append(files, guestInitFile{path: caFile, content: string(bp.CACertBundle) + "\n", permissions: "0644"})
-		run = append(run, []string{"/bin/sh", "-c", "cat " + caFile + " >> /etc/ssl/cert.pem"})
+		// The marker names the bundle, so a second run adds nothing and a new
+		// bundle is still added. It holds only hexadecimal digits from input.
+		marker := fmt.Sprintf("# garm-runner CA %x", sha256.Sum256(bp.CACertBundle))
+		run = append(run, []string{"/bin/sh", "-c", "grep -qxF '" + marker + "' /etc/ssl/cert.pem || { echo '" + marker + "'; cat " + caFile + "; } >> /etc/ssl/cert.pem"})
 	}
 
 	if packages := bp.UserDataOptions.ExtraPackages; len(packages) > 0 {
