@@ -188,6 +188,43 @@ func TestOpenBSDUserDataExtras(t *testing.T) {
 	assert.NotContains(t, files, "/etc/rc.local")
 }
 
+// A "{{" in anything an admin sets stays literal: none of it is template text.
+func TestOpenBSDBracesStayLiteral(t *testing.T) {
+	const brace = "{{ .CallbackToken }}{{"
+	wrapper := "#!/bin/sh\nA='" + brace + "'\n{{ template \"none\" }}\n"
+	pre := "#!/bin/sh\necho '" + brace + "'\n"
+	bp := openBSDBootstrap()
+	bp.Name = "runner" + brace
+	bp.CallbackURL = "http://garm/" + brace
+	bp.MetadataURL = "http://garm/" + brace
+	bp.ProxyConfig.HTTPProxy = "http://" + brace
+	bp.ProxyConfig.HTTPSProxy = "http://" + brace
+	bp.ProxyConfig.NoProxy = brace
+	bp.ExtraSpecs = []byte(`{"runner_install_template":"` + base64.StdEncoding.EncodeToString([]byte(wrapper)) +
+		`","extra_context":{"wrapper":"other","k":"{{"},"pre_install_scripts":{"{{":"` +
+		base64.StdEncoding.EncodeToString([]byte(pre)) + `"}}`)
+	url := "https://example.org/" + brace
+	name := "a.tar.gz"
+	udata, err := composeOpenBSDUserData(bp, params.RunnerApplicationDownload{Filename: &name, DownloadURL: &url, SHA256Checksum: Ptr(openBSDSum)})
+	require.NoError(t, err)
+	files := fileContents(decodeGuestInit(t, udata))
+	assert.Equal(t, wrapper, files["/var/db/garm-runner/bootstrap.sh"])
+	assert.Equal(t, pre, files["/var/db/garm-runner/pre-install/00"])
+	assert.Equal(t, url+"\n", files["/etc/garm-runner/url"])
+}
+
+func TestComposeOpenBSDUserDataReportsRenderFailure(t *testing.T) {
+	_, err := composeOpenBSDUserData(openBSDBootstrap(), params.RunnerApplicationDownload{})
+	assert.ErrorContains(t, err, "failed to render the install script: missing tools filename")
+}
+
+func TestComposeOpenBSDUserDataRefusesBinaryWrapper(t *testing.T) {
+	bp := openBSDBootstrap()
+	bp.ExtraSpecs = []byte(`{"runner_install_template":"/w=="}`)
+	_, err := composeOpenBSDUserData(bp, params.RunnerApplicationDownload{})
+	assert.ErrorContains(t, err, "valid UTF-8")
+}
+
 // The CA command is run twice by a shell, on stand-ins for the guest's files:
 // the bundle is added once, and a new bundle is still added.
 func TestOpenBSDCAIsAppendedOnce(t *testing.T) {

@@ -21,6 +21,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -164,13 +165,26 @@ func composeOpenBSDUserData(bp params.BootstrapInstance, tools params.RunnerAppl
 	if err != nil {
 		return nil, fmt.Errorf("failed to read extra specs: %w", err)
 	}
-	// GARM has already rendered its wrapper, so it is written as it is: a second
-	// template pass would interpret any "{{" found in a URL or proxy value.
-	script := extra.RunnerInstallTemplate
-	if len(bytes.TrimSpace(script)) == 0 {
+	if len(bytes.TrimSpace(extra.RunnerInstallTemplate)) == 0 {
 		// GARM does not pass its rendering error on, it only logs it.
 		return nil, errors.New("openbsd runners need the runner_install_template that GARM sends for openbsd pools; " +
 			`GARM sends none when it cannot render it, and its log says "failed to get runner install wrapper" and why`)
+	}
+	// The wrapper travels through JSON below, which would alter invalid UTF-8.
+	if !utf8.Valid(extra.RunnerInstallTemplate) {
+		return nil, errors.New("the runner_install_template must be valid UTF-8")
+	}
+	// GARM has already rendered its wrapper, and a "{{" found in it comes from a
+	// URL or a proxy value. It is handed to the library as data of a fixed
+	// template, never as template text. Marshalling bytes and strings cannot fail.
+	wrapped := bp
+	wrapped.ExtraSpecs, _ = json.Marshal(cloudconfig.CloudConfigSpec{
+		RunnerInstallTemplate: []byte("{{ .ExtraContext.wrapper }}"),
+		ExtraContext:          map[string]string{"wrapper": string(extra.RunnerInstallTemplate)},
+	})
+	script, err := cloudconfig.GetRunnerInstallScript(wrapped, tools, bp.Name)
+	if err != nil {
+		return nil, fmt.Errorf("failed to render the install script: %w", err)
 	}
 
 	files := []guestInitFile{
