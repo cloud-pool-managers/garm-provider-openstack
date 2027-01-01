@@ -143,7 +143,13 @@ func NewMachineSpec(data params.BootstrapInstance, cfg *config.Config, controlle
 		return nil, fmt.Errorf("invalid config")
 	}
 
-	tools, err := DefaultToolFetch(data.OSType, data.OSArch, data.Tools)
+	var tools params.RunnerApplicationDownload
+	var err error
+	if data.OSType == osOpenBSD {
+		tools, err = openBSDTools(cfg, data.OSArch)
+	} else {
+		tools, err = DefaultToolFetch(data.OSType, data.OSArch, data.Tools)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("failed to get tools: %s", err)
 	}
@@ -251,6 +257,10 @@ func (m *machineSpec) Validate() error {
 		if m.BootSourceSnapshotID == "" {
 			return fmt.Errorf("offline_hostname requires boot_source_snapshot_id")
 		}
+	}
+
+	if m.OfflineHostname && m.BootstrapParams.OSType == osOpenBSD {
+		return fmt.Errorf("offline_hostname is only for Windows runners")
 	}
 
 	if m.Flavor == "" {
@@ -384,6 +394,8 @@ func (m *machineSpec) ComposeUserData() ([]byte, error) {
 			}
 		}
 		return []byte(udata), nil
+	case osOpenBSD:
+		return composeOpenBSDUserData(bootstrapParams, m.Tools)
 	}
 	return nil, fmt.Errorf("unsupported OS type for cloud config: %s", bootstrapParams.OSType)
 }
