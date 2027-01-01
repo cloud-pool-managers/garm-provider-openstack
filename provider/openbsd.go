@@ -166,9 +166,7 @@ func composeOpenBSDUserData(bp params.BootstrapInstance, tools params.RunnerAppl
 		return nil, fmt.Errorf("failed to read extra specs: %w", err)
 	}
 	if len(bytes.TrimSpace(extra.RunnerInstallTemplate)) == 0 {
-		// GARM does not pass its rendering error on, it only logs it.
-		return nil, errors.New("openbsd runners need the runner_install_template that GARM sends for openbsd pools; " +
-			`GARM sends none when it cannot render it, and its log says "failed to get runner install wrapper" and why`)
+		return nil, errors.New("openbsd runners need the runner_install_template that GARM sends for openbsd pools")
 	}
 	// The wrapper travels through JSON below, which would alter invalid UTF-8.
 	if !utf8.Valid(extra.RunnerInstallTemplate) {

@@ -275,7 +275,7 @@ func TestOpenBSDRefusals(t *testing.T) {
 		"not JIT":        {func(b *params.BootstrapInstance) { b.JitConfigEnabled = false }, "requires JIT"},
 		"token":          {func(b *params.BootstrapInstance) { b.InstanceToken = "a\"b" }, "instance token"},
 		"newline in URL": {func(b *params.BootstrapInstance) { b.CallbackURL = "http://x\nrm" }, "control characters"},
-		"no wrapper":     {func(b *params.BootstrapInstance) { b.ExtraSpecs = nil }, `its log says "failed to get runner install wrapper"`},
+		"no wrapper":     {func(b *params.BootstrapInstance) { b.ExtraSpecs = nil }, "runner_install_template"},
 		"bad CA":         {func(b *params.BootstrapInstance) { b.CACertBundle = []byte("nonsense") }, "PEM"},
 		"data before CA": {func(b *params.BootstrapInstance) { b.CACertBundle = append([]byte("x\n"), ca...) }, "PEM"},
 		"broken certificate": {func(b *params.BootstrapInstance) {
