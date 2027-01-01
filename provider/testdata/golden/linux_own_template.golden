@@ -1,0 +1,48 @@
+#cloud-config
+users:
+- default
+package_upgrade: true
+packages:
+- curl
+- tar
+system_info:
+  default_user:
+    name: runner
+    home: /home/runner
+    shell: /bin/bash
+    groups:
+    - sudo
+    - adm
+    - cdrom
+    - dialout
+    - dip
+    - video
+    - plugdev
+    - netdev
+    - docker
+    - lxd
+    sudo: ALL=(ALL) NOPASSWD:ALL
+runcmd:
+- rm -rf /garm-pre-install
+- chown runner:runner /install_runner.sh
+- su -l -c /install_runner.sh runner
+- rm -f /install_runner.sh
+write_files:
+- encoding: b64
+  content: IyEvYmluL3NoCmVjaG8gaHR0cDovL2dhcm0vY2FsbGJhY2sK
+  owner: root:root
+  path: /install_runner.sh
+  permissions: "0700"
+bootcmd:
+- "\nHTTP_PROXY=\"http://proxy:3128\"\nif [ -d \"/etc/apt/apt.conf.d\" ]; then\n\tAPT_PROXY_CONF=\"/etc/apt/apt.conf.d/95garm-proxy\"\n\t:
+  > \"$APT_PROXY_CONF\"\n\t[ -n \"$HTTP_PROXY\" ] && printf 'Acquire::http::Proxy
+  \"%s\";\\n' \"$HTTP_PROXY\" >> \"$APT_PROXY_CONF\"\n\t[ -n \"$HTTPS_PROXY\" ] &&
+  printf 'Acquire::https::Proxy \"%s\";\\n' \"$HTTPS_PROXY\" >> \"$APT_PROXY_CONF\"\nelif
+  [ -f /etc/dnf/dnf.conf ]; then\n\tPROXY=\"${HTTP_PROXY:-$HTTPS_PROXY}\"\n\t[ -n
+  \"$PROXY\" ] && grep -q '^proxy=' /etc/dnf/dnf.conf || echo \"proxy=$PROXY\" >>
+  /etc/dnf/dnf.conf\nelif [ -f /etc/yum.conf ]; then\n\tPROXY=\"${HTTP_PROXY:-$HTTPS_PROXY}\"\n\t[
+  -n \"$PROXY\" ] && grep -q '^proxy=' /etc/yum.conf || echo \"proxy=$PROXY\" >> /etc/yum.conf\nelif
+  [ -d /etc/zypp ]; then\n\tprintf 'PROXY_ENABLED=\"yes\"\\n' > /etc/sysconfig/proxy\n\t[
+  -n \"$HTTP_PROXY\" ] && printf 'HTTP_PROXY=\"%s\"\\n' \"$HTTP_PROXY\" >> /etc/sysconfig/proxy\n\t[
+  -n \"$HTTPS_PROXY\" ] && printf 'HTTPS_PROXY=\"%s\"\\n' \"$HTTPS_PROXY\" >> /etc/sysconfig/proxy\n\t[
+  -n \"$NO_PROXY\" ] && printf 'NO_PROXY=\"%s\"\\n' \"$NO_PROXY\" >> /etc/sysconfig/proxy\nfi\n"
