@@ -17,6 +17,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"regexp"
 
 	"github.com/BurntSushi/toml"
 	"github.com/gophercloud/utils/v2/openstack/clientconfig"
@@ -127,6 +128,40 @@ type Config struct {
 	//
 	// This option can NOT be overwritten using extra_specs.
 	MetadataURL string `toml:"metadata_url"`
+
+	// OpenBSDRunner pins, per architecture (amd64, arm64), the
+	// github-act-runner archive installed on OpenBSD runners. GitHub publishes
+	// no OpenBSD runner, and there is no default: without an entry for the
+	// pool's architecture, no OpenBSD runner is created.
+	//
+	// This option can NOT be overwritten using extra_specs.
+	OpenBSDRunner map[string]OpenBSDRunner `toml:"openbsd_runner"`
+}
+
+// OpenBSDRunner is one pinned runner archive.
+type OpenBSDRunner struct {
+	// URL is the https URL of the .tar.gz archive. It is written to a
+	// world-readable file on the runner, so it must not carry credentials.
+	URL string `toml:"url"`
+	// SHA256 is the lowercase hexadecimal sha256 of the archive.
+	SHA256 string `toml:"sha256"`
+}
+
+var (
+	// No user info and no query: nowhere to put a credential.
+	openBSDRunnerURLRe = regexp.MustCompile(`^https://[A-Za-z0-9.-]+(:[0-9]+)?(/[A-Za-z0-9._~%+-]+)+$`)
+	sha256Re           = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+// Validate checks that both the URL and the checksum are usable.
+func (r OpenBSDRunner) Validate() error {
+	if !openBSDRunnerURLRe.MatchString(r.URL) {
+		return fmt.Errorf("url must be an https URL of a file, without credentials or query string")
+	}
+	if !sha256Re.MatchString(r.SHA256) {
+		return fmt.Errorf("sha256 must be 64 lowercase hexadecimal characters")
+	}
+	return nil
 }
 
 func (c *Config) Validate() error {
@@ -143,6 +178,15 @@ func (c *Config) Validate() error {
 
 	if !IsValidVisibilityOrEmpty(c.ImageVisibility) {
 		return fmt.Errorf("invalid image_visibility: %s", c.ImageVisibility)
+	}
+
+	for arch, runner := range c.OpenBSDRunner {
+		if arch != "amd64" && arch != "arm64" {
+			return fmt.Errorf("invalid openbsd_runner architecture: %q", arch)
+		}
+		if err := runner.Validate(); err != nil {
+			return fmt.Errorf("invalid openbsd_runner.%s: %w", arch, err)
+		}
 	}
 	return nil
 }

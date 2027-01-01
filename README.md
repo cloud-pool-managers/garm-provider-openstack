@@ -11,7 +11,8 @@
 > (the release workflow tried to create a release `ghrelease` had already created); deploy
 > `v0.100.1` or later.
 
-The OpenStack external provider allows [garm](https://github.com/cloudbase/garm) to create Linux and Windows runners on top of OpenStack virtual machines.
+The OpenStack external provider allows [garm](https://github.com/cloudbase/garm) to create Linux and Windows runners on top of OpenStack virtual machines. [OpenBSD](#openbsd-runners-experimental)
+support is experimental: **no job has yet run on OpenBSD**.
 
 ## JIT runners are required
 
@@ -57,6 +58,42 @@ command because `write_files` runs before the `runner` user is created, in the s
 `rm -f`, only `root` and `runner` can read the token there. The same token is also served in the
 instance user data by the metadata service, which any local process can query. The token is passed
 to `curl` only through the `0600` files described above.
+
+## OpenBSD runners (experimental)
+
+**No job has yet run on OpenBSD.** The user data is checked against the parser and schema of
+[`hcl2eval`](https://github.com/cloud-boot/hcl2eval) v0.2.0, the version used by
+[`guest-init`](https://github.com/cloud-boot/guest-init) v0.3.0, but it has not booted a machine.
+
+Requirements:
+
+* a GARM that knows the `openbsd` OS type (`cloud-pool-managers/garm`) and a pool with
+  `os_type=openbsd`. GARM supplies the install script; Gitea is refused there.
+* an image that runs `guest-init` (`guest-init` refuses cloud-config).
+* a runner build. GitHub publishes **no OpenBSD runner**: the install script expects
+  [`github-act-runner`](https://github.com/ChristopherHX/github-act-runner), a third-party runner.
+  Pin the archive per architecture in the provider configuration. There is no default, and the
+  tools GARM offers are never used for OpenBSD:
+
+```toml
+[openbsd_runner.amd64]
+url = "https://example.org/binary-openbsd-amd64.tar.gz"
+sha256 = "<64 lowercase hexadecimal characters>"
+```
+
+The URL must be `https`, without credentials or query string, because it is written to a
+world-readable file on the runner.
+
+The user data is a `#guest-init` HCL2 document. It writes the URL and checksum to
+`/etc/garm-runner/`, the install script (which holds the instance token) to
+`/var/db/garm-runner/bootstrap.sh` with mode `0700`, and runs it. Also supported:
+`ca_cert_bundle` (appended to `/etc/ssl/cert.pem`), `extra_packages` (`pkg_add -I`) and
+`pre_install_scripts` (run in name order). `enable_boot_debug` and `disable_updates` are ignored,
+and `offline_hostname` is refused. The document is limited to 65535 bytes.
+
+As on Linux, the instance token is also in the user data served by the metadata service, which
+any local process, a job included, can query. The install script creates the runner account
+without any `doas` rule.
 
 ## Build
 

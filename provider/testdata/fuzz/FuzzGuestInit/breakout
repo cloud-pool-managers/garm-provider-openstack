@@ -1,0 +1,2 @@
+go test fuzz v1
+string("\"\n}\nfile \"/etc/doas.conf\" {\n  content = \"permit nopass\"\n")
