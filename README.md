@@ -68,7 +68,9 @@ to `curl` only through the `0600` files described above.
 Requirements:
 
 * a GARM that knows the `openbsd` OS type (`cloud-pool-managers/garm`) and a pool with
-  `os_type=openbsd`. GARM supplies the install script; Gitea is refused there.
+  `os_type=openbsd`. GARM supplies the install script; Gitea is refused there. The provider
+  writes `runner_install_template` to the guest as it receives it: no template is expanded and
+  `extra_context` is ignored.
 * an image that runs `guest-init` (`guest-init` refuses cloud-config).
 * a runner build. GitHub publishes **no OpenBSD runner**: the install script expects
   [`github-act-runner`](https://github.com/ChristopherHX/github-act-runner), a third-party runner.
@@ -87,7 +89,7 @@ world-readable file on the runner.
 The user data is a `#guest-init` HCL2 document. It writes the URL and checksum to
 `/etc/garm-runner/`, the install script (which holds the instance token) to
 `/var/db/garm-runner/bootstrap.sh` with mode `0700`, and runs it. Also supported:
-`ca_cert_bundle` (appended to `/etc/ssl/cert.pem`), `extra_packages` (`pkg_add -I`) and
+`ca_cert_bundle` (appended once to `/etc/ssl/cert.pem`), `extra_packages` (`pkg_add -I`) and
 `pre_install_scripts` (run in name order). `enable_boot_debug` and `disable_updates` are ignored,
 and `offline_hostname` is refused. The document is limited to 65535 bytes.
 

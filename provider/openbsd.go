@@ -19,6 +19,7 @@ package provider
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -163,12 +164,13 @@ func composeOpenBSDUserData(bp params.BootstrapInstance, tools params.RunnerAppl
 	if err != nil {
 		return nil, fmt.Errorf("failed to read extra specs: %w", err)
 	}
-	if len(bytes.TrimSpace(extra.RunnerInstallTemplate)) == 0 {
-		return nil, errors.New("openbsd runners need the runner_install_template that GARM sends for openbsd pools")
-	}
-	script, err := cloudconfig.GetRunnerInstallScript(bp, tools, bp.Name)
-	if err != nil {
-		return nil, fmt.Errorf("failed to render the install script: %w", err)
+	// GARM has already rendered its wrapper, so it is written as it is: a second
+	// template pass would interpret any "{{" found in a URL or proxy value.
+	script := extra.RunnerInstallTemplate
+	if len(bytes.TrimSpace(script)) == 0 {
+		// GARM does not pass its rendering error on, it only logs it.
+		return nil, errors.New("openbsd runners need the runner_install_template that GARM sends for openbsd pools; " +
+			`GARM sends none when it cannot render it, and its log says "failed to get runner install wrapper" and why`)
 	}
 
 	files := []guestInitFile{
@@ -184,7 +186,10 @@ func composeOpenBSDUserData(bp params.BootstrapInstance, tools params.RunnerAppl
 		}
 		caFile := openBSDConfDir + "/ca.pem"
 		files = append(files, guestInitFile{path: caFile, content: string(bp.CACertBundle) + "\n", permissions: "0644"})
-		run = append(run, []string{"/bin/sh", "-c", "cat " + caFile + " >> /etc/ssl/cert.pem"})
+		// The marker names the bundle, so a second run adds nothing and a new
+		// bundle is still added. It holds only hexadecimal digits from input.
+		marker := fmt.Sprintf("# garm-runner CA %x", sha256.Sum256(bp.CACertBundle))
+		run = append(run, []string{"/bin/sh", "-c", "grep -qxF '" + marker + "' /etc/ssl/cert.pem || { echo '" + marker + "'; cat " + caFile + "; } >> /etc/ssl/cert.pem"})
 	}
 
 	if packages := bp.UserDataOptions.ExtraPackages; len(packages) > 0 {

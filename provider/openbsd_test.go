@@ -5,12 +5,17 @@ package provider
 import (
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
 	"math/big"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -66,7 +71,18 @@ func testCA(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-const testWrapper = "#!/bin/sh\nURL='{{ .CallbackURL }}'\nT='{{ .CallbackToken }}'\n"
+// testWrapper stands for what GARM sends: already rendered, so a "{{" left in it
+// comes from a value and must reach the guest unchanged.
+const testWrapper = "#!/bin/sh\nURL='http://garm/{{ .CallbackToken }}/{{'\nT='tok.en'\n"
+
+// permissions maps every file of the document to its mode.
+func permissions(ud *schema.Config) map[string]uint32 {
+	ret := map[string]uint32{}
+	for _, f := range ud.WriteFiles {
+		ret[f.Path] = f.Perm
+	}
+	return ret
+}
 
 func openBSDExtra(more string) []byte {
 	return []byte(`{"runner_install_template":"` + base64.StdEncoding.EncodeToString([]byte(testWrapper)) + `"` + more + `}`)
@@ -126,7 +142,12 @@ func TestOpenBSDUserData(t *testing.T) {
 	files := fileContents(ud)
 	assert.Equal(t, "https://example.org/dl/binary-openbsd-amd64.tar.gz\n", files["/etc/garm-runner/url"])
 	assert.Equal(t, openBSDSum+"\n", files["/etc/garm-runner/sha256"])
-	assert.Equal(t, "#!/bin/sh\nURL='http://garm/callback'\nT='tok.en'\n", files["/var/db/garm-runner/bootstrap.sh"])
+	assert.Equal(t, testWrapper, files["/var/db/garm-runner/bootstrap.sh"])
+	assert.Equal(t, map[string]uint32{
+		"/etc/garm-runner/url":             0o644,
+		"/etc/garm-runner/sha256":          0o644,
+		"/var/db/garm-runner/bootstrap.sh": 0o700,
+	}, permissions(ud))
 	for _, f := range ud.WriteFiles {
 		if strings.Contains(string(f.Data), "tok.en") {
 			assert.Equal(t, uint32(0o700), f.Perm, f.Path)
@@ -145,8 +166,17 @@ func TestOpenBSDUserDataExtras(t *testing.T) {
 	udata, err := openBSDUserData(t, bp)
 	require.NoError(t, err)
 	ud := decodeGuestInit(t, udata)
+	assert.Equal(t, map[string]uint32{
+		"/etc/garm-runner/url":               0o644,
+		"/etc/garm-runner/sha256":            0o644,
+		"/etc/garm-runner/ca.pem":            0o644,
+		"/var/db/garm-runner/bootstrap.sh":   0o700,
+		"/var/db/garm-runner/pre-install/00": 0o700,
+		"/var/db/garm-runner/pre-install/01": 0o700,
+	}, permissions(ud))
+	marker := fmt.Sprintf("# garm-runner CA %x", sha256.Sum256(ca))
 	assert.Equal(t, []string{
-		"/bin/sh -c cat /etc/garm-runner/ca.pem >> /etc/ssl/cert.pem",
+		"/bin/sh -c grep -qxF '" + marker + "' /etc/ssl/cert.pem || { echo '" + marker + "'; cat /etc/garm-runner/ca.pem; } >> /etc/ssl/cert.pem",
 		"/usr/sbin/pkg_add -I git node",
 		"/var/db/garm-runner/pre-install/00",
 		"/var/db/garm-runner/pre-install/01",
@@ -156,6 +186,37 @@ func TestOpenBSDUserDataExtras(t *testing.T) {
 	assert.Equal(t, string(ca)+"\n", files["/etc/garm-runner/ca.pem"])
 	assert.Equal(t, "#!/bin/sh\necho ${x} %{y}\n", files["/var/db/garm-runner/pre-install/00"])
 	assert.NotContains(t, files, "/etc/rc.local")
+}
+
+// The CA command is run twice by a shell, on stand-ins for the guest's files:
+// the bundle is added once, and a new bundle is still added.
+func TestOpenBSDCAIsAppendedOnce(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs /bin/sh")
+	}
+	dir := t.TempDir()
+	store, bundle := filepath.Join(dir, "cert.pem"), filepath.Join(dir, "ca.pem")
+	require.NoError(t, os.WriteFile(store, []byte("system roots\n"), 0o600))
+
+	for i, ca := range [][]byte{testCA(t), testCA(t)} {
+		bp := openBSDBootstrap()
+		bp.CACertBundle = ca
+		udata, err := openBSDUserData(t, bp)
+		require.NoError(t, err)
+		argv := decodeGuestInit(t, udata).RunCmd[0].Argv
+		require.Equal(t, []string{"/bin/sh", "-c"}, argv[:2])
+		script := strings.NewReplacer("/etc/ssl/cert.pem", store, "/etc/garm-runner/ca.pem", bundle).Replace(argv[2])
+		require.NoError(t, os.WriteFile(bundle, ca, 0o600))
+		for range 2 {
+			out, err := exec.Command(argv[0], argv[1], script).CombinedOutput()
+			require.NoError(t, err, string(out))
+		}
+		got, err := os.ReadFile(store)
+		require.NoError(t, err)
+		assert.Equal(t, 1, strings.Count(string(got), string(ca)))
+		assert.Equal(t, i+1, strings.Count(string(got), "BEGIN CERTIFICATE"))
+		assert.True(t, strings.HasPrefix(string(got), "system roots\n"))
+	}
 }
 
 func TestOpenBSDRefusals(t *testing.T) {
@@ -177,8 +238,7 @@ func TestOpenBSDRefusals(t *testing.T) {
 		"not JIT":        {func(b *params.BootstrapInstance) { b.JitConfigEnabled = false }, "requires JIT"},
 		"token":          {func(b *params.BootstrapInstance) { b.InstanceToken = "a\"b" }, "instance token"},
 		"newline in URL": {func(b *params.BootstrapInstance) { b.CallbackURL = "http://x\nrm" }, "control characters"},
-		"no wrapper":     {func(b *params.BootstrapInstance) { b.ExtraSpecs = nil }, "runner_install_template"},
-		"bad template":   {func(b *params.BootstrapInstance) { b.ExtraSpecs = []byte(`{"runner_install_template":"e3s="}`) }, "install script"},
+		"no wrapper":     {func(b *params.BootstrapInstance) { b.ExtraSpecs = nil }, `its log says "failed to get runner install wrapper"`},
 		"bad CA":         {func(b *params.BootstrapInstance) { b.CACertBundle = []byte("nonsense") }, "PEM"},
 		"data before CA": {func(b *params.BootstrapInstance) { b.CACertBundle = append([]byte("x\n"), ca...) }, "PEM"},
 		"broken certificate": {func(b *params.BootstrapInstance) {
